@@ -1,0 +1,529 @@
+// Package agent runs coding agents on isolated copies of the repository. Each
+// run gets its own git worktree and branch, so nothing reaches the working
+// tree until a person has looked at the diff and merged it.
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pynezz/styr/internal/gitx"
+	"github.com/pynezz/styr/internal/guard"
+)
+
+// Options is what a person chose when starting a run.
+type Options struct {
+	Kind      string  `json:"kind"`
+	Runner    string  `json:"runner"`
+	Prompt    string  `json:"prompt"`
+	TaskID    string  `json:"task_id,omitempty"`
+	Model     string  `json:"model,omitempty"`
+	Commands  bool    `json:"commands"` // allow shell commands, sandboxed
+	BudgetUSD float64 `json:"budget_usd,omitempty"`
+}
+
+// Run states.
+const (
+	Running = "running"
+	Review  = "review"  // finished with changes waiting for a person
+	Done    = "done"    // finished, nothing to merge
+	Blocked = "blocked" // changes exist but the guard refused to commit them
+	Failed  = "failed"
+	Stopped = "stopped"
+	Merged  = "merged"
+)
+
+// Run is one agent job.
+type Run struct {
+	Options
+	ID      string  `json:"id"`
+	Status  string  `json:"status"`
+	Note    string  `json:"note,omitempty"`
+	Branch  string  `json:"branch,omitempty"`
+	Base    string  `json:"base"`
+	Started int64   `json:"started"`
+	Ended   int64   `json:"ended,omitempty"`
+	Result  string  `json:"result,omitempty"`
+	CostUSD float64 `json:"cost_usd,omitempty"`
+	Plan    *Plan   `json:"plan,omitempty"`
+}
+
+// Manager owns the runs of one repository.
+type Manager struct {
+	repo      *gitx.Repo
+	dir       string // <git common dir>/styr
+	configDir string
+	Max       int
+
+	mu     sync.Mutex
+	runs   map[string]*Run
+	cancel map[string]func()
+	wg     sync.WaitGroup
+}
+
+// NewManager loads earlier runs.
+func NewManager(r *gitx.Repo) (*Manager, error) {
+	common, err := r.CommonDir()
+	if err != nil {
+		return nil, err
+	}
+	m := &Manager{repo: r, dir: filepath.Join(common, "styr"), configDir: guard.ConfigDir(), Max: 3,
+		runs: map[string]*Run{}, cancel: map[string]func(){}}
+	names, _ := filepath.Glob(filepath.Join(m.dir, "runs", "*", "run.json"))
+	for _, n := range names {
+		b, err := os.ReadFile(n)
+		if err != nil {
+			continue
+		}
+		var run Run
+		if json.Unmarshal(b, &run) != nil || !validID(run.ID) {
+			continue
+		}
+		if run.Status == Running {
+			run.Status, run.Note = Stopped, "styr stopped while this run was active"
+		}
+		m.runs[run.ID] = &run
+	}
+	return m, nil
+}
+
+// ConfigDir is where runner configuration is read from.
+func (m *Manager) ConfigDir() string { return m.configDir }
+
+func validID(id string) bool {
+	if len(id) != 12 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func (m *Manager) runDir(id string) string { return filepath.Join(m.dir, "runs", id) }
+
+// worktree lives outside .git on purpose: agents treat everything under a .git
+// directory as protected and could not edit files there.
+func (m *Manager) worktree(id string) string {
+	base := os.Getenv("STYR_CACHE_DIR")
+	if base == "" {
+		c, err := os.UserCacheDir()
+		if err != nil {
+			c = filepath.Join(m.configDir, "cache")
+		}
+		base = filepath.Join(c, "styr")
+	}
+	sum := sha256.Sum256([]byte(m.dir))
+	return filepath.Join(base, "worktrees", hex.EncodeToString(sum[:6]), id)
+}
+
+func (m *Manager) persist(r *Run) {
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err == nil {
+		err = gitx.WriteFile(filepath.Join(m.runDir(r.ID), "run.json"), b, 0o600)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "styr: could not save run:", err)
+	}
+}
+
+// List returns runs, newest first.
+func (m *Manager) List() []Run {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []Run{}
+	for _, r := range m.runs {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Started != out[j].Started {
+			return out[i].Started > out[j].Started
+		}
+		return out[i].ID > out[j].ID
+	})
+	return out
+}
+
+// Get returns one run.
+func (m *Manager) Get(id string) (Run, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.runs[id]
+	if !ok {
+		return Run{}, errors.New("no such run")
+	}
+	return *r, nil
+}
+
+// Events returns a run's log from the given index.
+func (m *Manager) Events(id string, from int) ([]Event, error) {
+	out := []Event{}
+	if !validID(id) {
+		return out, errors.New("no such run")
+	}
+	f, err := os.Open(filepath.Join(m.runDir(id), "log.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), 8<<20)
+	for i := 0; sc.Scan(); i++ {
+		var e Event
+		if i >= from && json.Unmarshal(sc.Bytes(), &e) == nil {
+			out = append(out, e)
+		}
+	}
+	return out, sc.Err()
+}
+
+// Prompt assembles the full instruction sent to the agent.
+func (m *Manager) Prompt(k Kind, o Options, extra string) string {
+	var s strings.Builder
+	s.WriteString(k.brief)
+	s.WriteString("\n\nRead AGENTS.md first if it exists and follow it. Do not run git commands that commit, push or change branches: your changes are collected for review when you finish. Never copy secrets, credentials or personal data into files or your answer.\n")
+	if extra != "" {
+		s.WriteString("\n" + extra)
+	}
+	if o.Prompt != "" {
+		s.WriteString("\n## Job\n\n" + o.Prompt + "\n")
+	}
+	return s.String()
+}
+
+// Start launches a run. extra is context gathered by the caller.
+func (m *Manager) Start(o Options, extra string) (Run, error) {
+	k, ok := KindByID(o.Kind)
+	if !ok {
+		return Run{}, fmt.Errorf("unknown kind %q", o.Kind)
+	}
+	var rn *Runner
+	for _, c := range Runners(m.configDir) {
+		if c.ID == o.Runner {
+			rn = &c
+		}
+	}
+	if rn == nil || !rn.Available {
+		return Run{}, fmt.Errorf("runner %q is not installed", o.Runner)
+	}
+	if o.Kind != "coordinator" && o.Kind != "security-audit" && o.Kind != "verify-docs" && strings.TrimSpace(o.Prompt) == "" {
+		return Run{}, errors.New("describe the job")
+	}
+	if !m.repo.HasHead() {
+		return Run{}, errors.New("make a first commit before starting agents")
+	}
+	base, err := m.repo.Line("rev-parse", "HEAD")
+	if err != nil {
+		return Run{}, err
+	}
+	raw := make([]byte, 6)
+	if _, err := rand.Read(raw); err != nil {
+		return Run{}, err
+	}
+	id := hex.EncodeToString(raw)
+	run := &Run{Options: o, ID: id, Status: Running, Base: base, Branch: "styr/" + id, Started: time.Now().Unix()}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.cancel) >= m.Max {
+		return Run{}, fmt.Errorf("%d runs are already active", m.Max)
+	}
+	wt := m.worktree(id)
+	if err := os.MkdirAll(filepath.Dir(wt), 0o700); err != nil {
+		return Run{}, err
+	}
+	// Repository hooks are disabled for the checkout.
+	if _, err := m.repo.Bytes("-c", "core.hooksPath="+os.DevNull, "worktree", "add", "-q", "-b", run.Branch, wt, base); err != nil {
+		return Run{}, err
+	}
+	link, err := os.ReadFile(filepath.Join(wt, ".git"))
+	if err != nil {
+		return Run{}, err
+	}
+	cmd, err := command(*rn, k, o)
+	if err == nil {
+		err = os.MkdirAll(m.runDir(id), 0o700)
+	}
+	var log *os.File
+	if err == nil {
+		log, err = os.OpenFile(filepath.Join(m.runDir(id), "log.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	}
+	var out io.ReadCloser
+	if err == nil {
+		cmd.Dir = wt
+		cmd.Stdin = strings.NewReader(m.Prompt(k, o, extra))
+		group(cmd)
+		out, err = cmd.StdoutPipe()
+		cmd.Stderr = cmd.Stdout
+	}
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		if log != nil {
+			log.Close()
+		}
+		m.remove(run)
+		return Run{}, err
+	}
+	stopped := false
+	m.cancel[id] = func() { stopped = true; kill(cmd) }
+	m.runs[id] = run
+	m.persist(run)
+	m.wg.Add(1)
+	go m.follow(run, k, cmd, out, log, link, &stopped)
+	return *run, nil
+}
+
+func (m *Manager) follow(run *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser, log *os.File, link []byte, stopped *bool) {
+	defer m.wg.Done()
+	defer log.Close()
+	res := outcome{}
+	enc := json.NewEncoder(log)
+	store, serr := guard.Open(m.repo)
+	write := func(e Event) {
+		e.Time = time.Now().Unix()
+		if serr == nil {
+			e.Text = store.Redact(e.Text)
+		}
+		_ = enc.Encode(e)
+	}
+	br := bufio.NewReaderSize(out, 64<<10)
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			for _, e := range decode(run.Runner, bytes.TrimRight(line, "\n"), &res) {
+				write(e)
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	werr := cmd.Wait()
+
+	m.mu.Lock()
+	wasStopped := *stopped
+	m.mu.Unlock()
+
+	status, note := Done, ""
+	changed, cerr := m.collect(run, k, link)
+	switch {
+	case wasStopped:
+		status, note = Stopped, "stopped by you"
+	case werr != nil || res.failed:
+		status = Failed
+		if werr != nil {
+			note = werr.Error()
+		}
+	case changed:
+		status = Review
+	}
+	if cerr != nil {
+		note = cerr.Error()
+		if errors.Is(cerr, errBlocked) {
+			status = Blocked
+		} else {
+			status = Failed
+		}
+	}
+	if serr == nil {
+		res.result = store.Redact(res.result)
+	}
+	write(Event{Type: "status", Text: strings.TrimSpace(status + " " + note)})
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run.Status, run.Note, run.Result, run.CostUSD, run.Plan = status, note, res.result, res.cost, res.plan
+	run.Ended = time.Now().Unix()
+	delete(m.cancel, run.ID)
+	m.persist(run)
+}
+
+var errBlocked = errors.New("the guard found private terms in the changes, nothing was committed")
+
+func (m *Manager) tree(run *Run) *gitx.Repo { return &gitx.Repo{Dir: m.worktree(run.ID)} }
+
+// collect commits whatever the agent changed onto its branch.
+func (m *Manager) collect(run *Run, k Kind, link []byte) (bool, error) {
+	wt := m.tree(run)
+	// An agent that rewrote the worktree's .git file could point git at a
+	// config it controls, which git would then execute. Refuse to go on.
+	now, err := os.ReadFile(filepath.Join(wt.Dir, ".git"))
+	if err != nil || !bytes.Equal(now, link) {
+		return false, errors.New("the worktree's .git file was changed during the run; inspect it by hand, styr will not run git there")
+	}
+	head, err := wt.Line("rev-parse", "HEAD")
+	if err != nil {
+		return false, err
+	}
+	dirty, err := wt.Line("status", "--porcelain")
+	if err != nil {
+		return false, err
+	}
+	if dirty == "" && head == run.Base {
+		return false, nil
+	}
+	if dirty != "" {
+		if _, err := wt.Bytes("add", "-A"); err != nil {
+			return true, err
+		}
+		store, err := guard.Open(wt)
+		if err != nil {
+			return true, err
+		}
+		found, err := store.Staged()
+		if err != nil {
+			return true, err
+		}
+		if len(found) > 0 {
+			return true, errBlocked
+		}
+		title := strings.TrimSpace(strings.SplitN(run.Prompt+"\n", "\n", 2)[0])
+		if title == "" {
+			title = k.Name
+		}
+		title = store.Redact(clip(title, 60))
+		// Hooks are off: a hooks directory inside the tree could have been
+		// edited by the agent. The guard has just run in this process.
+		if _, err := wt.Bytes("-c", "core.hooksPath="+os.DevNull, "commit", "-q", "-m", "styr: "+title, "-m", "Agent run "+run.ID+" ("+run.Runner+", "+k.ID+")"); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+// Stop ends an active run.
+func (m *Manager) Stop(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.cancel[id]
+	if !ok {
+		return errors.New("that run is not active")
+	}
+	c()
+	return nil
+}
+
+// Diff is what the run would add to the current branch.
+func (m *Manager) Diff(id string) (string, error) {
+	run, err := m.Get(id)
+	if err != nil {
+		return "", err
+	}
+	store, err := guard.Open(m.repo)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", run.Base}
+	switch {
+	case run.Status == Blocked:
+		b, err := m.tree(&run).Bytes(append(args[:4:4], "--cached", run.Base)...)
+		return store.Redact(clip(string(b), 400_000)), err
+	case run.Branch == "":
+		return "", nil
+	}
+	b, err := m.repo.Bytes(append(args, run.Branch, "--")...)
+	if err != nil {
+		return "", nil // branch already removed
+	}
+	return store.Redact(clip(string(b), 400_000)), nil
+}
+
+// Merge brings a reviewed run into the current branch.
+func (m *Manager) Merge(id string) error {
+	run, err := m.Get(id)
+	if err != nil {
+		return err
+	}
+	if run.Status != Review {
+		return errors.New("only a run waiting for review can be merged")
+	}
+	// Unstaged work elsewhere is fine: git refuses on its own if the merge
+	// would overwrite any of it.
+	staged, err := m.repo.Line("diff", "--cached", "--name-only")
+	if err != nil {
+		return err
+	}
+	if staged != "" {
+		return errors.New("commit or unstage your staged changes before merging")
+	}
+	store, err := guard.Open(m.repo)
+	if err != nil {
+		return err
+	}
+	found, err := store.Range("HEAD.." + run.Branch)
+	if err != nil {
+		return err
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("the branch %s contains private terms (%s at %s:%d), so it cannot be merged", run.Branch, found[0].Label, found[0].Path, found[0].Line)
+	}
+	if _, err := m.repo.Bytes("merge", "--no-ff", "-q", "-m", "Merge agent run "+run.ID, run.Branch); err != nil {
+		if _, aerr := m.repo.Bytes("merge", "--abort"); aerr != nil {
+			return err // git refused to start the merge
+		}
+		return fmt.Errorf("merge conflict, nothing was changed; merge %s by hand: %w", run.Branch, err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.runs[id]
+	r.Status = Merged
+	m.remove(r)
+	m.persist(r)
+	return nil
+}
+
+// Discard throws a run away, including its branch and log.
+func (m *Manager) Discard(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.runs[id]
+	if !ok {
+		return errors.New("no such run")
+	}
+	if _, active := m.cancel[id]; active {
+		return errors.New("stop the run first")
+	}
+	m.remove(r)
+	delete(m.runs, id)
+	return os.RemoveAll(m.runDir(id))
+}
+
+func (m *Manager) remove(r *Run) {
+	_, _ = m.repo.Bytes("worktree", "remove", "--force", m.worktree(r.ID))
+	_ = os.RemoveAll(m.worktree(r.ID))
+	_, _ = m.repo.Bytes("worktree", "prune")
+	if r.Branch != "" {
+		_, _ = m.repo.Bytes("branch", "-q", "-D", r.Branch)
+		r.Branch = ""
+	}
+}
+
+// Close stops every active run and waits for them to be saved.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	for _, c := range m.cancel {
+		c()
+	}
+	m.mu.Unlock()
+	m.wg.Wait()
+}
+
+// Wait blocks until all runs have finished.
+func (m *Manager) Wait() { m.wg.Wait() }

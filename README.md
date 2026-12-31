@@ -1,0 +1,85 @@
+# styr
+
+A local dashboard and commit guard for projects that people and coding agents
+work on together. One static binary, no database, no dependencies beyond git.
+
+## Start
+
+```sh
+sh install.sh          # from the unpacked release
+cd your-project        # new or existing
+styr init              # adds only what is missing, installs the commit guard
+styr                   # opens the dashboard
+```
+
+## What it reads and writes
+
+Your repository is the database.
+
+| What | Where |
+|---|---|
+| Agent instructions | `AGENTS.md` (`CLAUDE.md` imports it) |
+| Tasks | `backlog/tasks/*.md`, the [Backlog.md](https://github.com/MrLesk/Backlog.md) format |
+| Changelog | `CHANGELOG.md`, [Keep a Changelog](https://keepachangelog.com) |
+| Plans, decisions, docs | any Markdown; checklists become progress bars |
+| Private terms | `.git/styr/private-terms.json`, or `~/.config/styr/` for all projects |
+| Run logs | `.git/styr/runs/` |
+
+## Private terms
+
+```sh
+styr guard add -label client      # asks for the term, input hidden
+styr guard check --all
+```
+
+Hooks check staged content, file names, commit messages, and everything about to
+be pushed. A blocked commit offers **allow** (line or file), **mask**
+(`[private:label]`), **remove** or **remove line**. Values in git-ignored
+`.env*` files are guarded automatically: everything in `.env.private`, and keys
+that look secret elsewhere. A few well known token formats are built in.
+
+There is no standard file for private terms. They live under `.git/` because
+nothing there can be committed, so no ignore rule has to be right.
+
+Limits: hooks are local and `git commit --no-verify` skips them (the pre-push
+hook is the second net, and it can be skipped too). Matching is textual: it does
+not see into images, archives or encoded values. It is not a replacement for a
+secret scanner such as gitleaks in CI.
+
+## Agents
+
+`task`, `research`, `verify-docs`, `write-docs`, `security-audit` and a
+`coordinator` that proposes the next jobs. Each run gets its own git worktree and
+branch. You read the diff, then merge or discard.
+
+- Runners: `claude` and `codex` if installed, plus your own in
+  `~/.config/styr/runners.json`:
+  `{"local": {"name": "My agent", "command": ["my-agent", "--stdin"]}}`
+  (the prompt arrives on stdin).
+- With Claude Code, repository settings and hooks are not loaded, file access is
+  limited to the worktree, and shell commands are off unless you allow them, in
+  which case they need Claude Code's OS sandbox (bubblewrap and socat on Linux).
+- With Codex, styr sets `--sandbox read-only` or `workspace-write`.
+- A custom runner gets **no** sandbox from styr. Run it in a container if you do
+  not trust it.
+
+## Supply chain
+
+`styr sbom` writes CycloneDX 1.7 from `go.mod`, `package-lock.json`,
+`requirements*.txt`, `uv.lock`, `poetry.lock` and `Cargo.lock`, and marks itself
+incomplete when it knows of a gap. It is unsigned and has no licences for
+ecosystems whose lock files do not record them. `styr facts` writes a technical
+fact sheet. `styr audit` runs local checks; `-vulns` also asks osv.dev, which
+sends your dependency names and versions there.
+
+## Security of the dashboard
+
+Loopback only, a random token per start, `Host` and `Origin` checks, a strict
+CSP, and private term values are never sent to the browser. For a remote machine
+use `ssh -L 4173:127.0.0.1:4173 host`.
+
+## Develop
+
+```sh
+go test ./...
+```

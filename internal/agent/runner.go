@@ -1,0 +1,154 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
+)
+
+// Kind is a type of job with its own instructions and permissions.
+type Kind struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	About string `json:"about"`
+	Edits bool   `json:"edits"` // may change files
+	Web   bool   `json:"web"`
+	brief string
+}
+
+// Kinds are the built in jobs.
+var Kinds = []Kind{
+	{ID: "task", Name: "Task", About: "Carry out one well defined piece of work.", Edits: true,
+		brief: "Carry out the job below. Keep the change focused, follow AGENTS.md, and add a line under [Unreleased] in CHANGELOG.md if users would notice the change."},
+	{ID: "research", Name: "Research", About: "Investigate a question and report with sources. Changes nothing.", Web: true,
+		brief: "Research the question below. Answer first, then the evidence with links or file:line references. Say what you could not verify."},
+	{ID: "verify-docs", Name: "Verify docs", About: "Check that the docs still match the code. Changes nothing.",
+		brief: "Check the documentation against the code. List each claim that is wrong or stale with its file:line, what the code does, and the fix."},
+	{ID: "write-docs", Name: "Write docs", About: "Write or update project documentation.", Edits: true,
+		brief: "Write or update documentation for the request below. Only state what you confirmed in the code."},
+	{ID: "security-audit", Name: "Security audit", About: "Review the code for vulnerabilities. Changes nothing.",
+		brief: "Audit this repository for security problems: injection, authentication and authorisation, secrets handling, cryptography, path handling, unsafe deserialisation, dependencies and CI. For each finding give severity, file:line, how it could be exploited and the fix. Report only what you can trace in the code, and say what you did not cover."},
+	{ID: "coordinator", Name: "Coordinator", About: "Read the project state and propose the next jobs.",
+		brief: "You are the project coordinator. Study the plans, tasks and recent history, then propose at most 6 next jobs that can each be done independently. Do not do them yourself."},
+}
+
+// KindByID finds a kind.
+func KindByID(id string) (Kind, bool) {
+	for _, k := range Kinds {
+		if k.ID == id {
+			return k, true
+		}
+	}
+	return Kind{}, false
+}
+
+const planSchema = `{"type":"object","required":["summary","jobs"],"properties":{"summary":{"type":"string"},"jobs":{"type":"array","maxItems":6,"items":{"type":"object","required":["title","kind","prompt","why"],"properties":{"title":{"type":"string"},"kind":{"enum":["task","research","verify-docs","write-docs","security-audit"]},"prompt":{"type":"string"},"why":{"type":"string"},"task_id":{"type":"string"}}}}}}`
+
+// Runner is an agent command line tool.
+type Runner struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Available bool     `json:"available"`
+	Command   []string `json:"-"` // custom runners
+}
+
+// Runners lists the tools found on this machine, plus custom ones from
+// <config>/runners.json. Custom runners come only from the user's own config:
+// a repository must not be able to choose what gets executed.
+func Runners(configDir string) []Runner {
+	out := []Runner{{ID: "claude", Name: "Claude Code"}, {ID: "codex", Name: "Codex"}}
+	for i := range out {
+		_, err := exec.LookPath(out[i].ID)
+		out[i].Available = err == nil
+	}
+	var custom map[string]struct {
+		Name    string   `json:"name"`
+		Command []string `json:"command"`
+	}
+	if b, err := os.ReadFile(configDir + "/runners.json"); err == nil && json.Unmarshal(b, &custom) == nil {
+		ids := []string{}
+		for id := range custom {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			c := custom[id]
+			if len(c.Command) == 0 || id == "claude" || id == "codex" {
+				continue
+			}
+			_, err := exec.LookPath(c.Command[0])
+			out = append(out, Runner{ID: id, Name: c.Name, Command: c.Command, Available: err == nil})
+		}
+	}
+	return out
+}
+
+// command builds the process for a run. The prompt is always sent on stdin so
+// it never shows up in the process list.
+func command(rn Runner, k Kind, o Options) (*exec.Cmd, error) {
+	switch rn.ID {
+	case "claude":
+		tools := []string{"Read", "Glob", "Grep"}
+		if k.Edits {
+			tools = append(tools, "Edit", "Write")
+		}
+		if k.Web {
+			tools = append(tools, "WebSearch", "WebFetch")
+		}
+		if o.Commands {
+			tools = append(tools, "Bash")
+		}
+		args := []string{"-p", "--output-format", "stream-json", "--verbose",
+			// Settings and hooks committed to the repository are not loaded.
+			"--setting-sources", "user", "--strict-mcp-config",
+			"--permission-mode", "dontAsk", "--tools", strings.Join(tools, ",")}
+		allow := []string{}
+		for _, t := range tools {
+			switch t {
+			case "Edit":
+				allow = append(allow, "Edit(./**)") // covers Write too
+			case "Write":
+			case "Read", "Glob", "Grep", "Bash":
+				// No rule on purpose. Reads are then limited to the worktree,
+				// and Bash runs only inside the sandbox configured below.
+			default:
+				allow = append(allow, t)
+			}
+		}
+		if len(allow) > 0 {
+			args = append(args, "--allowedTools", strings.Join(allow, ","))
+		}
+		if o.Commands {
+			args = append(args, "--settings", `{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"network":{"strictAllowlist":true}}}`)
+		}
+		if o.Model != "" {
+			args = append(args, "--model", o.Model)
+		}
+		if o.BudgetUSD > 0 {
+			args = append(args, "--max-budget-usd", fmt.Sprintf("%.2f", o.BudgetUSD))
+		}
+		if k.ID == "coordinator" {
+			args = append(args, "--json-schema", planSchema)
+		}
+		return exec.Command("claude", args...), nil
+	case "codex":
+		sandbox := "read-only"
+		if k.Edits || o.Commands {
+			sandbox = "workspace-write"
+		}
+		args := []string{"exec", "--json", "--sandbox", sandbox}
+		if o.Model != "" {
+			args = append(args, "--model", o.Model)
+		}
+		return exec.Command("codex", append(args, "-")...), nil
+	}
+	if len(rn.Command) > 0 {
+		c := exec.Command(rn.Command[0], rn.Command[1:]...)
+		c.Env = append(os.Environ(), "STYR_KIND="+k.ID, fmt.Sprintf("STYR_EDITS=%t", k.Edits))
+		return c, nil
+	}
+	return nil, fmt.Errorf("unknown runner %q", rn.ID)
+}

@@ -1,0 +1,399 @@
+import { h } from "./dom.js";
+import { markdown } from "./md.js";
+
+const $ = (id) => document.getElementById(id);
+let state = null;
+let stateText = "";
+// Form drafts and selections survive re-renders.
+const ui = { doc: null, run: null, launch: { kind: "task", runner: "claude", prompt: "", task_id: "", model: "", commands: false, budget: "" }, findMode: "staged" };
+
+async function api(path, method = "GET", body) {
+  const res = await fetch(path, { method, headers: method === "GET" ? {} : { "X-Styr": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await res.json().catch(() => ({ error: res.statusText }));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function toast(msg) {
+  const d = h("div", {}, msg);
+  $("toast").replaceChildren(d);
+  setTimeout(() => d.remove(), 6000);
+}
+
+// Run an action and report failures. act() also refreshes the page; look()
+// does not, for actions that only show something.
+const act = (fn, reload = true) => async (e) => {
+  e?.preventDefault?.();
+  const b = e?.submitter || (e?.currentTarget instanceof HTMLButtonElement ? e.currentTarget : null);
+  if (b) b.disabled = true;
+  try { await fn(e); if (reload) await refresh(true); } catch (err) { toast(err.message); } finally { if (b) b.disabled = false; }
+};
+
+const look = (fn) => act(fn, false);
+
+const STATUS = { review: ["warning", "◆", "Needs review"], running: ["info", "●", "Running"], done: ["good", "✓", "Done"], merged: ["good", "✓", "Merged"], failed: ["critical", "✕", "Failed"], blocked: ["critical", "⛔", "Blocked by guard"], stopped: ["serious", "■", "Stopped"] };
+const badge = (tone, icon, label) => h("span", { class: "badge " + tone }, h("span", { class: "dot", "aria-hidden": "true" }, icon), label);
+const runBadge = (s) => badge(...(STATUS[s] || ["info", "●", s]));
+const ago = (sec) => {
+  const d = Math.max(0, Date.now() / 1000 - sec);
+  if (d < 60) return "just now";
+  if (d < 3600) return Math.floor(d / 60) + " min ago";
+  if (d < 86400) return Math.floor(d / 3600) + " h ago";
+  return Math.floor(d / 86400) + " d ago";
+};
+const card = (cls, title, ...kids) => h("section", { class: "card " + cls }, title ? h("h2", {}, title) : null, ...kids);
+const head = (title, ...right) => h("div", { class: "head" }, h("h1", {}, title), h("span", { class: "spacer" }), ...right);
+const empty = (text) => h("p", { class: "muted" }, text);
+const isDone = (t) => t.completed || t.status.toLowerCase() === "done";
+
+function diffView(text) {
+  return h("pre", { class: "diff scroll" }, ...text.split("\n").map((l) => h("span", { class: l.startsWith("@@") ? "hunk" : l.startsWith("+") && !l.startsWith("+++") ? "add" : l.startsWith("-") && !l.startsWith("---") ? "del" : "" }, l)));
+}
+
+function drawer(...kids) {
+  const d = $("drawer");
+  const close = () => { d.hidden = true; d.replaceChildren(); document.removeEventListener("keydown", esc); };
+  const esc = (e) => e.key === "Escape" && close();
+  const panel = h("div", { role: "dialog", "aria-modal": "true", tabindex: "-1" }, h("div", { class: "line", style: "justify-content:flex-end" }, h("button", { onclick: close }, "Close")), ...kids);
+  d.replaceChildren(panel);
+  d.hidden = false;
+  // A block body: an on* property that returns false would cancel every click
+  // inside the drawer, including form submits.
+  d.onclick = (e) => { if (e.target === d) close(); };
+  document.addEventListener("keydown", esc);
+  panel.focus();
+  return close;
+}
+
+/* ---------- overview ---------- */
+
+function attention() {
+  const out = [];
+  const add = (tone, icon, text, href) => out.push({ tone, icon, text, href });
+  if (state.hooks.missing.length) add("serious", "▲", "The commit guard is not installed", "#guard");
+  if (state.staged_findings) add("critical", "⛔", `${state.staged_findings} private term(s) in staged changes`, "#guard");
+  for (const r of state.runs) if (["review", "blocked", "failed"].includes(r.status)) add(STATUS[r.status][0], STATUS[r.status][1], `${STATUS[r.status][2]}: ${r.prompt.split("\n")[0] || r.kind}`, "#agents/" + r.id);
+  const open = new Set(state.board.tasks.filter((t) => !isDone(t)).map((t) => t.id.toLowerCase()));
+  for (const t of state.board.tasks) {
+    const waits = t.dependencies.filter((d) => open.has(d.toLowerCase()));
+    if (!isDone(t) && t.status.toLowerCase().includes("progress") && waits.length) add("warning", "◆", `${t.id} is in progress but waits for ${waits.join(", ")}`, "#tasks");
+  }
+  if (state.missing.length) add("warning", "◆", "Missing: " + state.missing.join(", "), "#docs");
+  if (state.dirty.length) add("info", "●", `${state.dirty.length} uncommitted change(s)`, "#commits");
+  return out;
+}
+
+function heatmap(values) {
+  const tip = $("tip");
+  const max = Math.max(1, ...values);
+  const day = new Date();
+  day.setDate(day.getDate() - values.length + 1);
+  const cells = [];
+  for (let i = 0; i < day.getDay(); i++) cells.push(h("span"));
+  for (const v of values) {
+    const label = `${v} commit${v === 1 ? "" : "s"} on ${day.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+    cells.push(h("i", { "data-l": v ? Math.ceil((v / max) * 4) : 0, onmousemove: (e) => { tip.textContent = label; tip.hidden = false; tip.style.left = e.clientX + 12 + "px"; tip.style.top = e.clientY - 28 + "px"; }, onmouseleave: () => (tip.hidden = true) }));
+    day.setDate(day.getDate() + 1);
+  }
+  return h("div", { class: "heat", role: "img", "aria-label": `${values.reduce((a, b) => a + b, 0)} commits in the last ${values.length} days` }, ...cells);
+}
+
+function overview() {
+  const tasks = state.board.tasks;
+  const done = tasks.filter(isDone).length;
+  const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
+  const review = state.runs.filter((r) => r.status === "review").length;
+  const running = state.runs.filter((r) => r.status === "running").length;
+  const week = state.activity.slice(-7).reduce((a, b) => a + b, 0);
+  const stat = (n, label, extra) => card("c3 stat", null, h("div", { class: "n" }, n), h("div", { class: "l" }, label), extra);
+  const notes = attention();
+  const plans = state.docs.filter((d) => d.total > 0);
+  return [
+    head("Overview", state.missing.length ? h("button", { class: "primary", onclick: act(async () => { const r = await api("/api/init", "POST", {}); await api("/api/guard/install", "POST", {}); toast("Created " + (r.created.join(", ") || "nothing new")); }) }, "Set up this project") : null),
+    h("div", { class: "grid" },
+      stat(pct + "%", `${done} of ${tasks.length} tasks done`, h("div", { class: "meter" }, h("i", { style: `width:${pct}%` }))),
+      stat(String(tasks.filter((t) => !isDone(t) && t.status !== state.board.statuses[0]).length), "tasks in flight"),
+      stat(String(running), `agents running, ${review} waiting for review`),
+      stat(String(week), "commits in the last 7 days"),
+      card("c6", "Needs your attention", notes.length ? h("ul", { class: "rows" }, ...notes.slice(0, 10).map((n) => h("li", {}, badge(n.tone, n.icon, ""), h("a", { class: "grow", href: n.href }, n.text)))) : empty("Nothing is waiting on you.")),
+      card("c6", "Plan progress", plans.length ? h("ul", { class: "rows" }, ...plans.slice(0, 8).map((d) => h("li", { class: "click", onclick: () => { ui.doc = { path: d.path }; location.hash = "#docs"; } }, h("span", { class: "grow" }, d.title), h("span", { class: "muted small" }, `${d.done}/${d.total}`), h("div", { class: "meter mini", style: "width:100px;margin:0" }, h("i", { style: `width:${(d.done / d.total) * 100}%` }))))) : empty("Checklists in your Markdown files show up here.")),
+      card("c5", "Commit activity, last 12 weeks", heatmap(state.activity)),
+      card("c7", "Latest commits", commitList(state.commits.slice(0, 6)))),
+  ];
+}
+
+/* ---------- tasks ---------- */
+
+function taskDrawer(t) {
+  drawer(
+    h("p", { class: "muted small" }, `${t.id} · ${t.path}`),
+    h("h1", {}, t.title),
+    h("div", { class: "line", style: "margin:12px 0" },
+      h("label", { class: "field" }, "Status", h("select", { value: t.status, onchange: act(async (e) => { await api("/api/tasks/" + encodeURIComponent(t.id), "PATCH", { status: e.target.value }); }) }, ...state.board.statuses.map((s) => h("option", {}, s)))),
+      h("button", { class: "primary", onclick: () => { Object.assign(ui.launch, { kind: "task", task_id: t.id, prompt: "Complete task " + t.id + ": " + t.title }); $("drawer").hidden = true; location.hash = "#agents"; } }, "Give to an agent")),
+    t.checks.length ? h("ul", { class: "rows" }, ...t.checks.map((c, i) => h("li", {}, h("label", { class: "check" }, h("input", { type: "checkbox", checked: c.done, onchange: act(async () => { await api("/api/tasks/" + encodeURIComponent(t.id), "PATCH", { check: i }); }) }), c.text)))) : null,
+    markdown(t.body.replace(/^\s*- \[[ xX]\] .*$/gm, "")));
+}
+
+function newTaskDrawer() {
+  const f = { title: h("input", { required: true }), description: h("textarea", { rows: 5 }), priority: h("select", {}, ...["", "low", "medium", "high"].map((p) => h("option", { value: p }, p || "none"))), acceptance: h("textarea", { rows: 4, placeholder: "One per line" }) };
+  const close = drawer(h("h1", {}, "New task"), h("form", { class: "form", onsubmit: act(async () => {
+    await api("/api/tasks", "POST", { title: f.title.value, description: f.description.value, priority: f.priority.value, acceptance: f.acceptance.value.split("\n").filter((x) => x.trim()) });
+    close();
+  }) }, h("label", { class: "field" }, "Title", f.title), h("label", { class: "field" }, "Description", f.description), h("label", { class: "field" }, "Acceptance criteria", f.acceptance), h("label", { class: "field" }, "Priority", f.priority), h("div", {}, h("button", { class: "primary" }, "Create task"))));
+  f.title.focus();
+}
+
+function tasks() {
+  const prio = { high: ["serious", "▲"], medium: ["warning", "◆"], low: ["info", "▽"] };
+  const columns = state.board.statuses.map((s) => {
+    const items = state.board.tasks.filter((t) => t.status === s);
+    return h("div", { class: "col",
+      ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add("over"); },
+      ondragleave: (e) => e.currentTarget.classList.remove("over"),
+      ondrop: act(async (e) => { const id = e.dataTransfer.getData("text/plain"); await api("/api/tasks/" + encodeURIComponent(id), "PATCH", { status: s }); }) },
+      h("h2", {}, s, h("span", { class: "muted" }, String(items.length))),
+      ...items.map((t) => h("button", { class: "task", draggable: "true", ondragstart: (e) => e.dataTransfer.setData("text/plain", t.id), onclick: () => taskDrawer(t) },
+        h("div", {}, t.title),
+        h("div", { class: "line small muted", style: "gap:6px;margin-top:6px;align-items:center" }, t.id, prio[t.priority] ? badge(prio[t.priority][0], prio[t.priority][1], t.priority) : null, t.checks.length ? `${t.checks.filter((c) => c.done).length}/${t.checks.length}` : null, ...t.labels.map((l) => h("span", { class: "badge" }, l))))));
+  });
+  return [head("Tasks", h("span", { class: "muted small" }, state.board.dir + "/tasks/*.md"), h("button", { class: "primary", onclick: newTaskDrawer }, "New task")), h("div", { class: "board" }, ...columns)];
+}
+
+/* ---------- docs ---------- */
+
+function docs() {
+  const view = card("", null, empty("Pick a document."));
+  const show = async () => {
+    if (!ui.doc) ui.doc = state.docs[0] ? { path: state.docs[0].path } : null;
+    if (!ui.doc) return;
+    try {
+      const d = await api("/api/doc?path=" + encodeURIComponent(ui.doc.path));
+      const edit = () => {
+        ui.editing = true;
+        const ta = h("textarea", { rows: 28, class: "mono", value: d.content });
+        view.replaceChildren(h("div", { class: "line", style: "margin-bottom:10px" }, h("strong", { class: "grow" }, d.path),
+          h("button", { onclick: () => { ui.editing = false; show(); } }, "Cancel"),
+          h("button", { class: "primary", onclick: act(async () => { await api("/api/doc", "PUT", { path: d.path, content: ta.value, version: d.version }); ui.editing = false; toast("Saved " + d.path); }) }, "Save")), ta);
+      };
+      view.replaceChildren(h("div", { class: "line", style: "margin-bottom:10px" }, h("span", { class: "grow muted small" }, d.path), h("button", { onclick: edit }, "Edit")), markdown(d.content));
+    } catch (e) { view.replaceChildren(empty(e.message)); }
+  };
+  const list = h("ul", { class: "rows" }, ...state.docs.map((d) => h("li", { class: "click", "aria-current": ui.doc?.path === d.path, onclick: (e) => { ui.doc = { path: d.path }; ui.editing = false; for (const li of list.children) li.removeAttribute("aria-current"); e.currentTarget.setAttribute("aria-current", "true"); show(); } },
+    h("span", { class: "grow", title: d.path }, d.title, h("div", { class: "muted small" }, d.path)), h("span", { class: "badge" }, d.kind))));
+  show();
+  const writeDocs = (kind, prompt) => () => { Object.assign(ui.launch, { kind, prompt, task_id: "" }); location.hash = "#agents"; };
+  return [head("Plans and docs", h("button", { onclick: writeDocs("verify-docs", "") }, "Verify against the code"), h("button", { onclick: writeDocs("write-docs", "Update the documentation so it matches the code.") }, "Update docs")),
+    h("div", { class: "split" }, card("", null, state.docs.length ? h("div", { class: "scroll" }, list) : empty("No Markdown files yet.")), view)];
+}
+
+/* ---------- agents ---------- */
+
+function launcher() {
+  const l = ui.launch;
+  const kind = state.kinds.find((k) => k.id === l.kind) || state.kinds[0];
+  if (!state.runners.some((r) => r.id === l.runner && r.available)) l.runner = (state.runners.find((r) => r.available) || state.runners[0]).id;
+  const bind = (key, prop = "value") => (e) => { l[key] = e.target[prop]; };
+  const about = h("p", { class: "muted small" }, kind.about);
+  return h("form", { class: "form", onsubmit: act(async () => {
+    const run = await api("/api/runs", "POST", { kind: l.kind, runner: l.runner, prompt: l.prompt, task_id: l.kind === "task" ? l.task_id : "", model: l.model, commands: l.commands, budget_usd: Number(l.budget) || 0 });
+    Object.assign(l, { prompt: "", task_id: "" });
+    ui.run = run.id;
+    location.hash = "#agents/" + run.id;
+  }) },
+    h("div", { class: "line" },
+      h("label", { class: "field" }, "Job type", h("select", { value: l.kind, onchange: (e) => { l.kind = e.target.value; about.textContent = state.kinds.find((k) => k.id === l.kind).about; } }, ...state.kinds.filter((k) => k.id !== "coordinator").map((k) => h("option", { value: k.id }, k.name)))),
+      h("label", { class: "field" }, "Agent", h("select", { value: l.runner, onchange: bind("runner") }, ...state.runners.map((r) => h("option", { value: r.id, disabled: !r.available }, r.name + (r.available ? "" : " (not installed)"))))),
+      h("label", { class: "field" }, "Task", h("select", { value: l.task_id, onchange: bind("task_id") }, h("option", { value: "" }, "none"), ...state.board.tasks.filter((t) => !isDone(t)).map((t) => h("option", { value: t.id }, `${t.id} ${t.title.slice(0, 40)}`))))),
+    about,
+    h("textarea", { rows: 4, placeholder: "Describe the job", "aria-label": "Job", value: l.prompt, oninput: bind("prompt") }),
+    h("div", { class: "line", style: "align-items:center" },
+      h("label", { class: "check" }, h("input", { type: "checkbox", checked: l.commands, onchange: bind("commands", "checked") }), "Allow shell commands (OS sandbox, no network)"),
+      h("input", { placeholder: "Model (optional)", "aria-label": "Model", value: l.model, oninput: bind("model") }),
+      h("input", { placeholder: "Budget USD", "aria-label": "Budget in USD", type: "number", min: "0", step: "0.5", value: l.budget, oninput: bind("budget"), style: "width:130px" }),
+      h("button", { class: "primary" }, "Start agent")));
+}
+
+function runDetail(id) {
+  const box = card("", null, empty("Loading run…"));
+  const log = h("div", { class: "log mono" });
+  const top = h("div"), bottom = h("div");
+  let from = 0, status = "";
+  const tick = async () => {
+    if (!box.isConnected && from) return;
+    try {
+      const { run, events } = await api(`/api/runs/${id}?from=${from}`);
+      from += events.length;
+      const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+      log.append(...events.map((e) => h("div", { class: e.type }, (e.type === "tool" ? "→ " : "") + e.text)));
+      if (stick) log.scrollTop = log.scrollHeight;
+      if (status === "running" && run.status !== "running") refresh(false).catch(() => {});
+      if (run.status !== status) {
+        status = run.status;
+        const button = (label, action, cls, confirmText) => h("button", { class: cls, onclick: act(async () => { if (confirmText && !confirm(confirmText)) return; await api(`/api/runs/${id}/${action}`, "POST", {}); if (action === "discard") { ui.run = null; location.hash = "#agents"; } else render(); }) }, label);
+        top.replaceChildren(h("div", { class: "line", style: "align-items:center;margin-bottom:10px" }, runBadge(run.status), h("strong", { class: "grow" }, run.prompt.split("\n")[0] || run.kind),
+          run.status === "running" ? button("Stop", "stop", "danger") : null,
+          run.status === "review" ? button("Merge into " + state.branch, "merge", "primary") : null,
+          run.status !== "running" ? button("Discard", "discard", "danger", "Delete this run, its branch and its log?") : null),
+          h("p", { class: "muted small" }, `${run.kind} · ${run.runner} · started ${ago(run.started)}${run.cost_usd ? ` · $${run.cost_usd.toFixed(2)}` : ""}${run.branch ? " · " + run.branch : ""}${run.note ? " · " + run.note : ""}`));
+        const kids = [];
+        if (run.plan) kids.push(h("h2", { style: "margin-top:16px" }, "Proposed jobs"), h("p", {}, run.plan.summary), h("ul", { class: "rows" }, ...run.plan.jobs.map((j) => h("li", {}, h("span", { class: "badge" }, j.kind), h("span", { class: "grow", title: j.prompt }, j.title, h("div", { class: "muted small" }, j.why)),
+          h("button", { class: "small", onclick: act(async () => { await api("/api/tasks", "POST", { title: j.title, description: j.prompt }); toast("Added to the board"); }) }, "Add task"),
+          h("button", { class: "small", onclick: () => { Object.assign(ui.launch, { kind: j.kind, prompt: j.prompt, task_id: j.task_id || "" }); ui.run = null; location.hash = "#agents"; } }, "Prepare run")))));
+        else if (run.result) kids.push(h("h2", { style: "margin-top:16px" }, "Result"), markdown(run.result));
+        if (["review", "blocked"].includes(run.status)) {
+          const { text } = await api(`/api/runs/${id}/diff`);
+          kids.push(h("h2", { style: "margin-top:16px" }, "Changes"), diffView(text));
+        }
+        bottom.replaceChildren(...kids);
+      }
+      box.replaceChildren(top, log, bottom);
+      if (run.status === "running") setTimeout(tick, 1000);
+    } catch (e) { box.replaceChildren(empty(e.message)); }
+  };
+  tick();
+  return box;
+}
+
+function agents() {
+  const id = location.hash.split("/")[1] || ui.run;
+  const exists = state.runs.some((r) => r.id === id);
+  const coordinate = h("button", { onclick: act(async () => { const run = await api("/api/runs", "POST", { kind: "coordinator", runner: ui.launch.runner, prompt: "", commands: false }); ui.run = run.id; location.hash = "#agents/" + run.id; }) }, "Ask the coordinator what is next");
+  return [head("Agents", coordinate),
+    h("div", { class: "grid" },
+      card("c7", "Start a job", launcher()),
+      card("c5", "Runs", state.runs.length ? h("div", { class: "scroll" }, h("ul", { class: "rows" }, ...state.runs.map((r) => h("li", { class: "click", "aria-current": r.id === id, onclick: () => { ui.run = r.id; location.hash = "#agents/" + r.id; } }, runBadge(r.status), h("span", { class: "grow" }, r.prompt.split("\n")[0] || r.kind), h("span", { class: "muted small" }, ago(r.started)))))) : empty("Each agent works on its own branch. You review the diff before anything reaches your files.")),
+      exists ? h("div", { class: "c12" }, runDetail(id)) : null)];
+}
+
+/* ---------- changelog, commits ---------- */
+
+function changelog() {
+  if (!state.changelog) return [head("Changelog"), card("", null, empty("No CHANGELOG.md found. Set up the project from the overview to add one."))];
+  return [head("Changelog", h("button", { onclick: () => { ui.doc = { path: state.changelog }; location.hash = "#docs"; } }, "Edit " + state.changelog)),
+    h("div", { class: "grid" }, ...state.releases.map((r) => card("c12", null, h("h3", {}, r.version, h("span", { class: "muted small" }, r.date ? "  " + r.date : "")),
+      ...Object.entries(r.groups).map(([g, items]) => h("div", { style: "margin-top:10px" }, h("span", { class: "badge" }, g), markdown(items.map((i) => "- " + i).join("\n")))))))];
+}
+
+function commitList(commits) {
+  if (!commits.length) return empty("No commits yet.");
+  return h("ul", { class: "rows" }, ...commits.map((c) => h("li", { class: "click", onclick: async () => { try { const { text } = await api("/api/commit/" + c.hash); drawer(h("h3", {}, c.subject), diffView(text)); } catch (e) { toast(e.message); } } },
+    h("code", { class: "muted" }, c.short), h("span", { class: "grow" }, c.subject), h("span", { class: "muted small" }, `+${c.added} −${c.deleted}`), h("span", { class: "muted small" }, ago(c.time)))));
+}
+
+function commits() {
+  return [head("Commits", h("span", { class: "muted small" }, "last " + state.commits.length)),
+    h("div", { class: "grid" }, state.dirty.length ? card("c12", "Uncommitted", h("pre", { class: "scroll" }, state.dirty.join("\n"))) : null, card("c12", null, commitList(state.commits)))];
+}
+
+/* ---------- guard ---------- */
+
+function guardPage() {
+  const results = h("div", {}, empty("Scanning…"));
+  const termsBox = h("div"), allowsBox = h("div"), hookBox = h("div");
+  const scan = async () => {
+    const { findings } = await api("/api/guard/findings?mode=" + ui.findMode);
+    const resolve = (f, action, label, cls) => h("button", { class: "small " + (cls || ""), onclick: act(async () => { await api("/api/guard/resolve", "POST", { id: f.id, mode: ui.findMode, action }); await load(); }) }, label);
+    results.replaceChildren(findings.length ? h("ul", { class: "rows" }, ...findings.map((f) => h("li", { style: "flex-wrap:wrap" }, badge("critical", "⛔", f.label), h("span", { class: "grow mono" }, f.line ? `${f.path}:${f.line}` : "file name", h("div", { class: "muted", style: "white-space:pre-wrap" }, f.excerpt)),
+      resolve(f, "allow", "Allow line"), resolve(f, "allow-file", "Allow in file"), f.line ? resolve(f, "mask", "Mask") : null, f.line ? resolve(f, "remove", "Remove", "danger") : null, f.line ? resolve(f, "remove-line", "Remove line", "danger") : null)))
+      : h("p", {}, badge("good", "✓", "Clean"), h("span", { class: "muted" }, ui.findMode === "staged" ? "  Nothing private in the staged changes." : "  Nothing private in the project files.")));
+  };
+  const load = async () => {
+    const g = await api("/api/guard");
+    hookBox.replaceChildren(g.hooks.missing.length
+      ? h("div", { class: "line", style: "align-items:center" }, badge("serious", "▲", "Not installed: " + g.hooks.missing.join(", ")), h("button", { class: "primary", onclick: act(async () => { await api("/api/guard/install", "POST", {}); await load(); }) }, "Install hooks"))
+      : badge("good", "✓", "Hooks installed: " + g.hooks.installed.join(", ")));
+    const own = g.terms.filter((t) => t.scope !== "builtin");
+    termsBox.replaceChildren(own.length ? h("ul", { class: "rows" }, ...own.map((t) => h("li", {}, h("span", { class: "grow" }, t.label), h("span", { class: "badge" }, t.kind), h("span", { class: "badge" }, t.scope === "env" ? t.from : t.scope),
+      t.scope === "env" ? null : h("button", { class: "small danger", onclick: act(async () => { if (!confirm(`Stop guarding "${t.label}"?`)) return; await api("/api/guard/terms/" + encodeURIComponent(t.id), "DELETE"); await load(); }) }, "Delete")))) : empty("No terms of your own yet."),
+      h("p", { class: "muted small" }, `Plus ${g.terms.length - own.length} built-in credential formats. Values are stored in ${g.path} and are never sent to this page.`));
+    allowsBox.replaceChildren(g.allows.length ? h("ul", { class: "rows" }, ...g.allows.map((a) => h("li", {}, h("span", { class: "grow" }, `${a.label} in ${a.path}`), h("span", { class: "badge" }, a.scope), h("button", { class: "small", onclick: act(async () => { await api("/api/guard/allows/" + a.key, "DELETE"); await load(); }) }, "Revoke")))) : empty("No exceptions."));
+    await scan();
+  };
+  const f = { value: h("input", { type: "password", autocomplete: "off", required: true }), label: h("input", { placeholder: "e.g. client-name" }), regex: h("input", { type: "checkbox" }), word: h("input", { type: "checkbox" }), global: h("input", { type: "checkbox" }) };
+  load().catch((e) => toast(e.message));
+  return [head("Guard", hookBox),
+    h("div", { class: "grid" },
+      card("c12", "Findings", h("div", { class: "line", style: "margin-bottom:8px" },
+        h("select", { "aria-label": "What to scan", value: ui.findMode, onchange: (e) => { ui.findMode = e.target.value; scan().catch((x) => toast(x.message)); } }, h("option", { value: "staged" }, "Staged changes"), h("option", { value: "all" }, "Whole project")),
+        h("button", { onclick: look(scan) }, "Scan again")), results),
+      card("c6", "Add a private term", h("form", { class: "form", onsubmit: act(async () => { await api("/api/guard/terms", "POST", { value: f.value.value, label: f.label.value, regex: f.regex.checked, whole_word: f.word.checked, global: f.global.checked }); f.value.value = f.label.value = ""; await load(); }) },
+        h("label", { class: "field" }, "Term", f.value), h("label", { class: "field" }, "Label (this is what appears in messages)", f.label),
+        h("div", { class: "line" }, h("label", { class: "check" }, f.regex, "Regular expression"), h("label", { class: "check" }, f.word, "Whole word"), h("label", { class: "check" }, f.global, "All my projects")),
+        h("div", {}, h("button", { class: "primary" }, "Guard this term")))),
+      card("c6", "Guarded terms", termsBox),
+      card("c12", "Exceptions you allowed", allowsBox))];
+}
+
+/* ---------- supply chain ---------- */
+
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  h("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function supply() {
+  const comps = h("div", {}, empty("Reading manifests…"));
+  const audit = h("div", { id: "audit" }, empty("Local checks: tracked secrets, container and CI settings, pinning and private terms."));
+  const langs = h("div");
+  if (ui.audit) audit.replaceChildren(ui.audit());
+  // Looked up again: the page may have been redrawn while a check was running.
+  const show = () => document.getElementById("audit")?.replaceChildren(ui.audit());
+  api("/api/supply").then(({ inventory, languages }) => {
+    const total = languages.reduce((a, l) => a + l.lines, 0) || 1;
+    langs.replaceChildren(languages.length ? h("ul", { class: "rows" }, ...languages.slice(0, 8).map((l) => h("li", {}, h("span", { class: "grow" }, l.name), h("span", { class: "muted small" }, l.lines.toLocaleString() + " lines"), h("div", { class: "meter mini", style: "width:120px;margin:0" }, h("i", { style: `width:${(l.lines / total) * 100}%` }))))) : empty("No source files yet."));
+    comps.replaceChildren(
+      ...inventory.gaps.map((g) => h("p", {}, badge("warning", "◆", "Incomplete"), " " + g)),
+      inventory.components.length ? h("div", { class: "scroll" }, h("table", { class: "data" }, h("tr", {}, ...["Package", "Version", "Licence", "From"].map((t) => h("th", {}, t))), ...inventory.components.map((c) => h("tr", {}, h("td", {}, c.name), h("td", { class: "mono" }, c.version), h("td", {}, c.license || "not recorded"), h("td", { class: "muted" }, c.source))))) : empty("No third party dependencies found."));
+  }).catch((e) => toast(e.message));
+  const list = (issues) => issues.length ? h("ul", { class: "rows" }, ...issues.map((i) => h("li", { style: "flex-wrap:wrap" }, badge(i.severity, i.severity === "critical" ? "⛔" : i.severity === "serious" ? "▲" : "◆", i.severity), h("span", { class: "grow", style: "white-space:normal" }, i.title, h("div", { class: "muted small" }, [i.where, i.fix].filter(Boolean).join(" · ")))))) : h("p", {}, badge("good", "✓", "No findings from the local checks"));
+  const vulnList = (r) => r.vulns.length ? h("ul", { class: "rows" }, ...r.vulns.map((v) => h("li", {}, badge("serious", "▲", v.id), h("span", { class: "grow mono" }, v.package), h("a", { href: "https://osv.dev/vulnerability/" + encodeURIComponent(v.id), target: "_blank", rel: "noopener noreferrer" }, "details")))) : h("p", {}, badge("good", "✓", `No known vulnerabilities in ${r.checked} components`));
+  return [head("Supply chain",
+      h("button", { onclick: look(async () => download("sbom.cdx.json", JSON.stringify(await api("/api/sbom"), null, 2), "application/json")) }, "Download SBOM"),
+      h("button", { onclick: look(async () => download("FACTSHEET.md", (await api("/api/facts")).markdown, "text/markdown")) }, "Download fact sheet")),
+    h("div", { class: "grid" },
+      card("c7", "Security checks", h("div", { class: "line", style: "margin-bottom:8px" },
+        h("button", { class: "primary", onclick: look(async () => { const { issues } = await api("/api/audit", "POST", {}); ui.audit = () => list(issues); show(); }) }, "Run local checks"),
+        h("button", { onclick: look(async () => { if (!confirm("This sends your dependency names and versions to osv.dev. Continue?")) return; const r = await api("/api/vulns", "POST", {}); ui.audit = () => vulnList(r); show(); }) }, "Check osv.dev"),
+        h("button", { onclick: () => { Object.assign(ui.launch, { kind: "security-audit", prompt: "", task_id: "" }); location.hash = "#agents"; } }, "Agent code audit")), audit),
+      card("c5", "Languages", langs),
+      card("c12", "Components", comps))];
+}
+
+/* ---------- shell ---------- */
+
+const PAGES = { overview: ["Overview", overview], tasks: ["Tasks", tasks], docs: ["Plans and docs", docs], agents: ["Agents", agents], changelog: ["Changelog", changelog], commits: ["Commits", commits], guard: ["Guard", guardPage], supply: ["Supply chain", supply] };
+const page = () => { const p = location.hash.slice(1).split("/")[0]; return PAGES[p] ? p : "overview"; };
+
+function chrome() {
+  $("pname").textContent = state.name;
+  $("pbranch").textContent = state.branch;
+  document.title = state.name + " · styr";
+  const count = { tasks: state.board.tasks.filter((t) => !isDone(t)).length, agents: state.runs.filter((r) => ["running", "review"].includes(r.status)).length, guard: state.staged_findings };
+  $("nav").replaceChildren(...Object.entries(PAGES).map(([id, [label]]) => h("a", { href: "#" + id, "aria-current": page() === id ? "page" : null }, label, count[id] ? h("b", {}, String(count[id])) : null)));
+  $("foot").textContent = `styr ${state.version} · ${state.path}`;
+}
+
+function render() {
+  if (!state) return;
+  chrome();
+  $("tip").hidden = true;
+  $("main").replaceChildren(...PAGES[page()][1]());
+}
+
+async function refresh(force) {
+  const s = await api("/api/state");
+  const text = JSON.stringify(s);
+  if (text === stateText && !force) return;
+  state = s;
+  stateText = text;
+  // Never rebuild a page while someone is typing in it.
+  const a = document.activeElement;
+  const typing = a && $("main").contains(a) && ["INPUT", "TEXTAREA", "SELECT"].includes(a.tagName) && a.type !== "checkbox";
+  if (force || (!typing && !ui.editing)) render(); else chrome();
+}
+
+addEventListener("hashchange", () => { ui.editing = false; $("drawer").hidden = true; if (page() !== "agents") ui.run = null; render(); });
+refresh(true).catch((e) => $("main").replaceChildren(card("", "Cannot open the dashboard", h("p", {}, e.message))));
+setInterval(() => document.visibilityState === "visible" && refresh(false).catch(() => {}), 4000);
