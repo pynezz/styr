@@ -72,6 +72,58 @@ download_gh() {
 	gh release download "$tag" --repo "$repo" --pattern "$asset" --pattern SHA256SUMS --dir "$tmp" --clobber
 }
 
+# On a real terminal a shine sweeps across the logo (about half a second).
+# Anywhere else it is plain text.
+banner() {
+	shiny=0
+	if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then shiny=1; fi
+	awk -v shiny="$shiny" '
+	function color(row, col, pos,   d) {
+		d = col + row - pos # the shine leans like the y does
+		if (d < 0) d = -d
+		if (d < 1) return 231
+		if (d < 3) return 229
+		if (d < 4) return 221
+		if (col >= 10 && col <= 15) return orange[row]
+		return cream[row]
+	}
+	function draw(pos,   row, col, c, last, out) {
+		for (row = 1; row <= NR; row++) {
+			out = ""; last = -1
+			for (col = 1; col <= length(art[row]); col++) {
+				c = color(row, col, pos)
+				if (c != last) out = out "\033[38;5;" c "m"
+				out = out substr(art[row], col, 1)
+				last = c
+			}
+			print out "\033[0m"
+		}
+	}
+	BEGIN {
+		split("220 220 214 208 208 202", orange, " ")
+		split("230 230 230 223 223 180", cream, " ")
+	}
+	{ art[NR] = $0 }
+	END {
+		if (!shiny) { for (i = 1; i <= NR; i++) print art[i]; exit }
+		for (pos = -3; pos <= 36; pos += 3) {
+			draw(pos)
+			system("sleep 0.04 2>/dev/null") # also flushes the frame
+			printf "\033[%dA", NR
+		}
+		draw(-99)
+	}' <<'ART' || :
+     _
+ ___| |_ _   _ _ __
+/ __| __| | | | '__|
+\__ \ |_| |_| | |
+|___/\__|\__, |_|
+         |___/   no hassle.
+ART
+	echo
+}
+
+banner
 if [ -n "$here" ] && [ -f "$here/dist/$asset" ]; then
 	verify "$here/dist"
 	cp "$here/dist/$asset" "$tmp/styr"
