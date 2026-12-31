@@ -1,7 +1,9 @@
 #!/bin/sh
 # Installs styr into ~/.local/bin (or $PREFIX/bin). No root needed.
 #   from a checkout or unpacked archive:  sh install.sh
-#   straight from GitHub (needs `gh auth login` while the repository is private):
+#   straight from GitHub:
+#     curl -fsSL https://raw.githubusercontent.com/pynezz/styr/main/install.sh | bash
+#   with the GitHub CLI (the only way while the repository is private):
 #     gh api repos/pynezz/styr/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh
 set -eu
 
@@ -44,20 +46,46 @@ verify() { # directory holding $asset and SHA256SUMS
 	}
 }
 
+fetch() { # url, output file
+	if command -v curl >/dev/null; then
+		curl -fsSL -o "$2" "$1" 2>/dev/null
+	elif command -v wget >/dev/null; then
+		wget -qO "$2" "$1" 2>/dev/null
+	else
+		return 1
+	fi
+}
+
+# Both take the newest release from the list: "latest" skips pre-releases.
+download_plain() {
+	fetch "https://api.github.com/repos/$repo/releases?per_page=1" "$tmp/releases.json" || return 1
+	tag=$(tr ',' '\n' <"$tmp/releases.json" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+	[ -n "$tag" ] || return 1
+	fetch "https://github.com/$repo/releases/download/$tag/$asset" "$tmp/$asset" &&
+		fetch "https://github.com/$repo/releases/download/$tag/SHA256SUMS" "$tmp/SHA256SUMS"
+}
+
+download_gh() {
+	command -v gh >/dev/null || return 1
+	tag=$(gh release list --repo "$repo" --exclude-drafts --limit 1 --json tagName --jq '.[].tagName') || return 1
+	[ -n "$tag" ] || return 1
+	gh release download "$tag" --repo "$repo" --pattern "$asset" --pattern SHA256SUMS --dir "$tmp" --clobber
+}
+
 if [ -n "$here" ] && [ -f "$here/dist/$asset" ]; then
 	verify "$here/dist"
 	cp "$here/dist/$asset" "$tmp/styr"
 elif [ -n "$here" ] && command -v go >/dev/null; then
 	echo "Building from source..."
 	(cd "$here" && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$tmp/styr" .)
-elif command -v gh >/dev/null; then
-	echo "Downloading the latest release..."
-	gh release download --repo "$repo" --pattern "$asset" --pattern SHA256SUMS --dir "$tmp"
+else
+	echo "Downloading the newest release..."
+	download_plain || download_gh || {
+		echo "styr: could not download $asset from github.com/$repo (tried curl/wget, then gh)" >&2
+		exit 1
+	}
 	verify "$tmp"
 	cp "$tmp/$asset" "$tmp/styr"
-else
-	echo "styr: need the GitHub CLI (gh) to download a release, or Go to build from a checkout" >&2
-	exit 1
 fi
 
 mkdir -p "$bindir"

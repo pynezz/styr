@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- The No-Hassle License (0BSD underneath).
+
+### Fixed
+
+- The installer works without the GitHub CLI and finds pre-releases.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added

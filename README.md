@@ -1,6 +1,6 @@
 # styr
 
-![logo-banner](./assets/styr-logo-banner.png)
+![logo-banner](./assets/styr-logo-banner.webp)
 
 **No hassle. That's the whole point.** Run `styr init`, run `styr`, go build your thing.
 No account, no config to write, and it only adds what's missing.
@@ -10,7 +10,7 @@ No special environment variables that we made up for this project specifically. 
 
 *(Okay, we actually did make up some environment variables, but that was before the idea of self-configuring configuration files. This project is dynamic too, and the important part is that you didn't even need to know there were any variables to begin with.)*
 
-![styr overview](./assets/overview.png)
+![styr overview](./assets/overview.webp)
 
 > [sty:r]; Norwegian meaning steering, order, and control. Also often a word that means a hassle, more than just a minor inconvenience
 > The latter meaning is applied to this project as it aims to eliminate the hassle of being a manager and being nagged on by ridiculously fast and annoyingly patient agents.
@@ -21,7 +21,7 @@ work on together, as in the default way of doing software development and has be
 ## Start
 
 ```sh
-gh api repos/pynezz/styr/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh
+curl -fsSL https://raw.githubusercontent.com/pynezz/styr/main/install.sh | bash
 cd your-project        # new or existing
 styr init              # adds only what is missing, installs the commit guard
 styr                   # opens the dashboard
@@ -99,3 +99,7 @@ use `ssh -L 4173:127.0.0.1:4173 host`.
 go test ./...
 git tag v0.1.0 && git push origin v0.1.0   # builds and publishes a release
 ```
+
+## License
+
+[The No-Hassle License](./LICENSE). Do what you want with it. Don't bring any hassle. Unless you're paying for it.
