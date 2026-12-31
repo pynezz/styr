@@ -2,6 +2,16 @@
 
 ![logo-banner](./assets/styr-logo-banner.png)
 
+**No hassle. That's the whole point.** Run `styr init`, run `styr`, go build your thing.
+No account, no config to write, and it only adds what's missing.
+
+Self-configuring configuration files (not really, an agent writes them based on your intents, laid out while you're steering).
+No special environment variables that we made up for this project specifically. It's all dynamic, just like your project idea.
+
+*(Okay, we actually did make up some environment variables, but that was before the idea of self-configuring configuration files. This project is dynamic too, and the important part is that you didn't even need to know there were any variables to begin with.)*
+
+![styr overview](./assets/overview.png)
+
 > [sty:r]; Norwegian meaning steering, order, and control. Also often a word that means a hassle, more than just a minor inconvenience
 > The latter meaning is applied to this project as it aims to eliminate the hassle of being a manager and being nagged on by ridiculously fast and annoyingly patient agents.
 
