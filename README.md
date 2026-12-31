@@ -6,7 +6,7 @@ work on together. One static binary, no database, no dependencies beyond git.
 ## Start
 
 ```sh
-sh install.sh          # from the unpacked release
+gh api repos/pynezz/styr/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh
 cd your-project        # new or existing
 styr init              # adds only what is missing, installs the commit guard
 styr                   # opens the dashboard
@@ -82,4 +82,5 @@ use `ssh -L 4173:127.0.0.1:4173 host`.
 
 ```sh
 go test ./...
+git tag v0.1.0 && git push origin v0.1.0   # builds and publishes a release
 ```
