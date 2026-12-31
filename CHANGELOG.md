@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
 ### Added
 
 - Agents can install what a job needs without installing it on your machine. Allow package downloads, and `node_modules` and friends go in a Podman volume that is gone when the run is over.
