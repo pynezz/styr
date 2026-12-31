@@ -1,6 +1,6 @@
 # styr
 
-[logo-banner](./assets/styr-logo-banner.png)
+![logo-banner](./assets/styr-logo-banner.png)
 
 > [sty:r]; Norwegian meaning steering, order, and control. Also often a word that means a hassle, more than just a minor inconvenience
 > The latter meaning is applied to this project as it aims to eliminate the hassle of being a manager and being nagged on by ridiculously fast and annoyingly patient agents.
