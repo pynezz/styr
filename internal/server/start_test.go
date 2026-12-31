@@ -31,7 +31,10 @@ func waitingServer(t *testing.T, script string) (*Server, http.Handler, string) 
 	_ = os.WriteFile(filepath.Join(conf, "runners.json"), cfg, 0o600)
 	dir := filepath.Join(home, "thing")
 	_ = os.Mkdir(dir, 0o755)
-	s := NewWaiting(dir, "tok", "test", "styr")
+	// The hooks call this path. The real one is not installed on every machine.
+	bin := filepath.Join(conf, "styr")
+	_ = os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	s := NewWaiting(dir, "tok", "test", bin)
 	t.Cleanup(s.Close)
 	return s, s.Handler(), conf
 }
