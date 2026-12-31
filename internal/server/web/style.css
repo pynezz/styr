@@ -169,7 +169,9 @@ body[data-view="start"] main { max-width: none; min-height: 100vh; padding: 32px
 #drawer > div { width: min(640px, 100%); background: var(--surface); height: 100%; overflow: auto; padding: 20px 24px; border-left: 1px solid var(--line); animation: in .18s ease-out; }
 @keyframes in { from { transform: translateX(24px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
-#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 20; }
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 20; pointer-events: none; }
+/* Out of the way of the buttons at the end of a form. */
+#drawer:not([hidden]) ~ #toast { bottom: auto; top: 20px; }
 #toast div { background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 8px; max-width: min(560px, 90vw); }
 
 @media (max-width: 1000px) { .c3 { grid-column: span 6; } .c4, .c5, .c6, .c7, .c8 { grid-column: span 12; } .split { grid-template-columns: minmax(0, 1fr); } }

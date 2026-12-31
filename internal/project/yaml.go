@@ -129,21 +129,46 @@ func splitFrontmatter(src string) (front, body string) {
 	return "", s
 }
 
-// setField replaces or appends one top level frontmatter field.
+// setField replaces or appends one top level frontmatter field. An empty value
+// removes it; quoteYAML and yamlList never return one.
 func setField(src, key, value string) string {
+	field := []string{key + ": " + value}
+	if value == "" {
+		field = nil
+	}
 	lines := strings.Split(src, "\n")
-	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
-		return "---\n" + key + ": " + value + "\n---\n" + src
+	if strings.TrimSpace(strings.TrimPrefix(lines[0], "\ufeff")) != "---" {
+		if field == nil {
+			return src
+		}
+		return "---\n" + field[0] + "\n---\n" + src
+	}
+	if field != nil && strings.HasSuffix(lines[0], "\r") {
+		field[0] += "\r"
 	}
 	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
-			lines = append(lines[:i], append([]string{key + ": " + value}, lines[i:]...)...)
-			break
-		}
+		end := i
 		if strings.HasPrefix(lines[i], key+":") {
-			lines[i] = key + ": " + value
+			end = fieldEnd(lines, i)
+		} else if strings.TrimSpace(lines[i]) != "---" {
+			continue
+		}
+		return strings.Join(append(append(append([]string{}, lines[:i]...), field...), lines[end:]...), "\n")
+	}
+	return src
+}
+
+// fieldEnd is the line after the field that starts at line i, with its block
+// list or folded text.
+func fieldEnd(lines []string, i int) int {
+	end := i + 1
+	for j := end; j < len(lines); j++ {
+		l := strings.TrimSuffix(lines[j], "\r")
+		if strings.HasPrefix(l, " ") || strings.HasPrefix(l, "\t") || strings.HasPrefix(l, "- ") {
+			end = j + 1
+		} else if l != "" {
 			break
 		}
 	}
-	return strings.Join(lines, "\n")
+	return end
 }

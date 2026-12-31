@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- Edit a task in the dashboard: title, text, checklist, priority, labels and what it waits for. New tasks get the same fields.
+- The installer shows the version under the logo, and stops if you already have the newest one.
+
+### Fixed
+
+- Changing a field that Backlog.md wrote over several lines no longer leaves the old lines behind.
+- Error messages no longer cover the buttons in a drawer.
+- Task ids and checklist counts no longer run together on the board.
+
 ## [0.2.1] - 2026-12-31
 
 ### Fixed

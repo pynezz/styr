@@ -59,7 +59,8 @@ function drawer(...kids) {
   d.hidden = false;
   // A block body: an on* property that returns false would cancel every click
   // inside the drawer, including form submits.
-  d.onclick = (e) => { if (e.target === d) close(); };
+  // A form stays open: selecting text and letting go outside is a click here too.
+  d.onclick = (e) => { if (e.target === d && !d.querySelector("form")) close(); };
   document.addEventListener("keydown", esc);
   panel.focus();
   return close;
@@ -125,7 +126,7 @@ function overview() {
       state.commits.length ? stat(String(week), "commits in the last 7 days") : null),
     h("div", { class: "cards" },
       next.length ? card("", "Up next", h("ul", { class: "rows" }, ...next.slice(0, 5).map((t) => h("li", {}, h("a", { class: "grow", href: "#tasks", onclick: (e) => { e.preventDefault(); taskDrawer(t); } }, t.title), prioBadge(t), h("button", { class: "small", onclick: () => giveToAgent(t) }, "Give to an agent")))))
-        : tasks.length ? null : card("", "Up next", empty("No tasks yet."), h("button", { onclick: newTaskDrawer }, "Add the first one")),
+        : tasks.length ? null : card("", "Up next", empty("No tasks yet."), h("button", { onclick: () => taskForm() }, "Add the first one")),
       card("", "Needs your attention", notes.length ? h("ul", { class: "rows" }, ...notes.slice(0, 10).map((n) => h("li", {}, badge(n.tone, n.icon, ""), h("a", { class: "grow", href: n.href }, n.text)))) : empty("Nothing. Go build something.")),
       plans.length ? card("", "Plan progress", h("ul", { class: "rows" }, ...plans.slice(0, 8).map((d) => h("li", { class: "click", onclick: () => { ui.doc = { path: d.path }; location.hash = "#docs"; } }, h("span", { class: "grow" }, d.title), h("span", { class: "muted small" }, `${d.done}/${d.total}`), h("div", { class: "meter mini", style: "width:100px;margin:0" }, h("i", { style: `width:${(d.done / d.total) * 100}%` })))))) : null,
       state.commits.length ? card("", "Latest commits", commitList(state.commits.slice(0, 6))) : null,
@@ -201,7 +202,7 @@ function setupCard() {
       for (const t of p.tasks) {
         if (seen.has(t.id)) continue;
         seen.add(t.id);
-        tasks.append(h("div", { class: "task" }, t.title, h("div", { class: "line small muted", style: "gap:6px;margin-top:6px;align-items:center" }, t.id, prioBadge(t), t.checks ? `0/${t.checks}` : null)));
+        tasks.append(h("div", { class: "task" }, t.title, h("div", { class: "line small muted", style: "gap:6px;margin-top:6px;align-items:center" }, h("span", {}, t.id), prioBadge(t), t.checks ? `0/${t.checks}` : null)));
       }
     } catch { /* styr is busy or gone, the next round will tell */ }
     setTimeout(tick, 1000);
@@ -216,23 +217,46 @@ const PRIO = { high: ["serious", "▲"], medium: ["warning", "◆"], low: ["info
 const prioBadge = (t) => PRIO[t.priority] ? badge(...PRIO[t.priority], t.priority) : null;
 const giveToAgent = (t) => { Object.assign(ui.launch, { kind: "task", task_id: t.id, prompt: "Complete task " + t.id + ": " + t.title }); $("drawer").hidden = true; location.hash = "#agents"; };
 
+// The task as it is on disk: it may have changed while the drawer was open.
+const latest = async (t) => { await refresh(); return state.board.tasks.find((x) => x.id === t.id) || t; };
+
 function taskDrawer(t) {
-  drawer(
+  const close = drawer(
     h("p", { class: "muted small" }, `${t.id} · ${t.path}`),
     h("h1", {}, t.title),
     h("div", { class: "line", style: "margin:12px 0" },
       h("label", { class: "field" }, "Status", h("select", { value: t.status, onchange: act(async (e) => { await api("/api/tasks/" + encodeURIComponent(t.id), "PATCH", { status: e.target.value }); }) }, ...state.board.statuses.map((s) => h("option", {}, s)))),
-      h("button", { class: "primary", onclick: () => giveToAgent(t) }, "Give to an agent")),
+      h("button", { class: "primary", onclick: () => giveToAgent(t) }, "Give to an agent"),
+      h("button", { onclick: look(async () => { t = await latest(t); close(); taskForm(t); }) }, "Edit")),
+    t.priority || t.labels.length || t.dependencies.length ? h("div", { class: "line small muted", style: "gap:6px;margin-bottom:12px;align-items:center" }, prioBadge(t), ...t.labels.map((l) => h("span", { class: "badge" }, l)), t.dependencies.length ? "Waits for " + t.dependencies.join(", ") : null) : null,
     t.checks.length ? h("ul", { class: "rows" }, ...t.checks.map((c, i) => h("li", {}, h("label", { class: "check" }, h("input", { type: "checkbox", checked: c.done, onchange: act(async () => { await api("/api/tasks/" + encodeURIComponent(t.id), "PATCH", { check: i }); }) }), c.text)))) : null,
     markdown(t.body.replace(/^\s*- \[[ xX]\] .*$/gm, "")));
 }
 
-function newTaskDrawer() {
-  const f = { title: h("input", { required: true }), description: h("textarea", { rows: 5 }), priority: h("select", {}, ...["", "low", "medium", "high"].map((p) => h("option", { value: p }, p || "none"))), acceptance: h("textarea", { rows: 4, placeholder: "One per line" }) };
-  const close = drawer(h("h1", {}, "New task"), h("form", { class: "form", onsubmit: act(async () => {
-    await api("/api/tasks", "POST", { title: f.title.value, description: f.description.value, priority: f.priority.value, acceptance: f.acceptance.value.split("\n").filter((x) => x.trim()) });
+const list = (sep) => (text) => text.split(sep).map((x) => x.trim()).filter(Boolean);
+const FIELDS = { acceptance: list("\n"), labels: list(","), dependencies: list(",") };
+
+// One form for new and existing tasks. An edit sends only the fields that were
+// changed, so it leaves alone what an agent did to the others meanwhile.
+function taskForm(t) {
+  const f = {
+    title: h("input", { required: true, value: t?.title }),
+    ...(t ? { body: h("textarea", { rows: 14, class: "mono", value: t.body }) }
+      : { description: h("textarea", { rows: 5 }), acceptance: h("textarea", { rows: 4, placeholder: "One per line" }) }),
+    priority: h("select", { value: t?.priority || "" }, ...["", "low", "medium", "high"].map((p) => h("option", { value: p }, p || "none"))),
+    labels: h("input", { value: t?.labels.join(", "), placeholder: "Separated by commas" }),
+    dependencies: h("input", { value: t?.dependencies.join(", "), placeholder: "Task ids, separated by commas" }),
+  };
+  const labels = { title: "Title", body: "Description and checklist, in Markdown", description: "Description", acceptance: "Acceptance criteria", priority: "Priority", labels: "Labels", dependencies: "Waits for" };
+  const before = t ? Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value])) : {};
+  const close = drawer(h("h1", {}, t ? "Edit " + t.id : "New task"), h("form", { class: "form", onsubmit: act(async () => {
+    const input = Object.fromEntries(Object.entries(f).filter(([k, el]) => el.value !== before[k]).map(([k, el]) => [k, FIELDS[k] ? FIELDS[k](el.value) : el.value]));
+    if (!t) await api("/api/tasks", "POST", input);
+    else if (Object.keys(input).length) t = await api("/api/tasks/" + encodeURIComponent(t.id), "PATCH", { ...input, version: t.version });
     close();
-  }) }, h("label", { class: "field" }, "Title", f.title), h("label", { class: "field" }, "Description", f.description), h("label", { class: "field" }, "Acceptance criteria", f.acceptance), h("label", { class: "field" }, "Priority", f.priority), h("div", {}, h("button", { class: "primary" }, "Create task"))));
+    if (t) taskDrawer(t);
+  }) }, ...Object.entries(f).map(([k, el]) => h("label", { class: "field" }, labels[k], el)),
+    h("div", { class: "line" }, h("button", { class: "primary" }, t ? "Save" : "Create task"), t ? h("button", { type: "button", onclick: look(async () => { t = await latest(t); close(); taskDrawer(t); }) }, "Cancel") : null)));
   f.title.focus();
 }
 
@@ -246,9 +270,9 @@ function tasks() {
       h("h2", {}, s, h("span", { class: "muted" }, String(items.length))),
       ...items.map((t) => h("button", { class: "task", draggable: "true", ondragstart: (e) => e.dataTransfer.setData("text/plain", t.id), onclick: () => taskDrawer(t) },
         h("div", {}, t.title),
-        h("div", { class: "line small muted", style: "gap:6px;margin-top:6px;align-items:center" }, t.id, prioBadge(t), t.checks.length ? `${t.checks.filter((c) => c.done).length}/${t.checks.length}` : null, ...t.labels.map((l) => h("span", { class: "badge" }, l))))));
+        h("div", { class: "line small muted", style: "gap:6px;margin-top:6px;align-items:center" }, h("span", {}, t.id), prioBadge(t), t.checks.length ? `${t.checks.filter((c) => c.done).length}/${t.checks.length}` : null, ...t.labels.map((l) => h("span", { class: "badge" }, l))))));
   });
-  return [head("Tasks", h("span", { class: "muted small" }, state.board.dir + "/tasks/*.md"), h("button", { class: "primary", onclick: newTaskDrawer }, "New task")), h("div", { class: "board" }, ...columns)];
+  return [head("Tasks", h("span", { class: "muted small" }, state.board.dir + "/tasks/*.md"), h("button", { class: "primary", onclick: () => taskForm() }, "New task")), h("div", { class: "board" }, ...columns)];
 }
 
 /* ---------- docs ---------- */

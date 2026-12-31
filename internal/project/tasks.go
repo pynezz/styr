@@ -3,6 +3,7 @@
 package project
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -39,6 +40,7 @@ type Task struct {
 	Checks    []Check  `json:"checks"`
 	Path      string   `json:"path"`
 	Completed bool     `json:"completed"` // moved to completed/
+	Version   string   `json:"version"`   // of the file, see Patch
 }
 
 // Board is the set of tasks and the columns they can be in.
@@ -47,6 +49,9 @@ type Board struct {
 	Statuses []string `json:"statuses"`
 	Tasks    []Task   `json:"tasks"`
 }
+
+// maxTask is the largest task file that is read, in bytes.
+const maxTask = 1 << 20
 
 var defaultStatuses = []string{"To Do", "In Progress", "Done"}
 
@@ -104,7 +109,7 @@ func parseTask(path string, src []byte) Task {
 	t := Task{ID: m.str("id"), Title: m.str("title"), Status: m.str("status"), Priority: strings.ToLower(m.str("priority")),
 		Assignee: m.list("assignee"), Labels: m.list("labels"), DependsOn: m.list("dependencies"),
 		Milestone: m.str("milestone"), Created: m.str("created_date"), Updated: m.str("updated_date"),
-		Body: strings.TrimSpace(body), Path: path, Checks: []Check{}}
+		Body: strings.TrimSpace(body), Path: path, Checks: []Check{}, Version: fmt.Sprintf("%.8x", sha256.Sum256(src))}
 	for _, l := range strings.Split(body, "\n") {
 		if c := checkRe.FindStringSubmatch(l); c != nil {
 			t.Checks = append(t.Checks, Check{Done: c[1] != " ", Text: strings.TrimSpace(c[2])})
@@ -134,7 +139,7 @@ func ReadBoard(r *gitx.Repo) (Board, error) {
 				continue
 			}
 			st, err := os.Stat(full)
-			if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+			if err != nil || !st.Mode().IsRegular() || st.Size() > maxTask {
 				continue
 			}
 			src, err := os.ReadFile(full)
@@ -287,6 +292,13 @@ func CreateTask(r *gitx.Repo, in NewTask) (Task, error) {
 	if in.Status == "" {
 		in.Status = cfg.initial
 	}
+	b, err := ReadBoard(r)
+	if err != nil {
+		return Task{}, err
+	}
+	if err := checkDependencies(b, Task{}, in.DependsOn); err != nil {
+		return Task{}, err
+	}
 	dir := BacklogDir(r)
 	next, err := nextNumber(r)
 	if err != nil {
@@ -330,8 +342,32 @@ func CreateTask(r *gitx.Repo, in NewTask) (Task, error) {
 
 // Patch changes a task in place, leaving every other byte of the file alone.
 type Patch struct {
-	Status *string `json:"status"`
-	Check  *int    `json:"check"` // index of a checklist item to toggle
+	Status    *string   `json:"status"`
+	Check     *int      `json:"check"` // index of a checklist item to toggle
+	Title     *string   `json:"title"`
+	Priority  *string   `json:"priority"` // empty for none
+	Labels    *[]string `json:"labels"`
+	DependsOn *[]string `json:"dependencies"`
+	Body      *string   `json:"body"`    // everything below the frontmatter
+	Version   string    `json:"version"` // the Task.Version that Body was edited from
+}
+
+// checkDependencies refuses ids that are not on the board, because nothing
+// would ever wait for them. Ones the task already had may stay.
+func checkDependencies(b Board, t Task, ids []string) error {
+	for _, id := range ids {
+		if strings.EqualFold(id, t.ID) {
+			return errors.New("a task cannot wait for itself")
+		}
+		_, ok := b.Find(id)
+		for _, had := range t.DependsOn {
+			ok = ok || strings.EqualFold(had, id)
+		}
+		if !ok {
+			return fmt.Errorf("there is no task %q to wait for", id)
+		}
+	}
+	return nil
 }
 
 // UpdateTask applies a patch.
@@ -362,6 +398,37 @@ func UpdateTask(r *gitx.Repo, id string, p Patch) (Task, error) {
 			return t, fmt.Errorf("unknown status %q", *p.Status)
 		}
 		src = setField(src, "status", quoteYAML(*p.Status))
+	}
+	if p.Title != nil {
+		if oneLine(*p.Title) == "" {
+			return t, errors.New("a task needs a title")
+		}
+		src = setField(src, "title", quoteYAML(*p.Title))
+	}
+	if p.Priority != nil {
+		switch *p.Priority {
+		case "", "low", "medium", "high":
+			src = setField(src, "priority", *p.Priority)
+		default:
+			return t, fmt.Errorf("unknown priority %q", *p.Priority)
+		}
+	}
+	if p.Labels != nil {
+		src = setField(src, "labels", yamlList(*p.Labels))
+	}
+	if p.DependsOn != nil {
+		if err := checkDependencies(b, t, *p.DependsOn); err != nil {
+			return t, err
+		}
+		src = setField(src, "dependencies", yamlList(*p.DependsOn))
+	}
+	if p.Body != nil {
+		if p.Version != parseTask(t.Path, raw).Version {
+			return t, errors.New("the task changed on disk since you opened it; open it again and redo your edit")
+		}
+		src = setBody(src, *p.Body)
+	}
+	if src != string(raw) {
 		src = setField(src, "updated_date", quoteYAML(now()))
 	}
 	if p.Check != nil {
@@ -385,12 +452,28 @@ func UpdateTask(r *gitx.Repo, id string, p Patch) (Task, error) {
 		}
 		src = strings.Join(lines, "\n")
 	}
+	if len(src) > maxTask {
+		return t, errors.New("that is too much text for one task")
+	}
 	if err := gitx.WriteFile(full, []byte(src), 0o644); err != nil {
 		return t, err
 	}
 	nt := parseTask(t.Path, []byte(src))
 	nt.Completed = t.Completed
+	if nt.Status == "" {
+		nt.Status = t.Status
+	}
 	return nt, nil
 }
 
 func bodyOf(src string) string { _, b := splitFrontmatter(src); return b }
+
+// setBody replaces everything below the frontmatter and keeps its line endings.
+func setBody(src, body string) string {
+	head := strings.TrimRight(strings.TrimSuffix(src, bodyOf(src)), "\r\n")
+	s := strings.TrimSpace(head+"\n\n"+strings.TrimSpace(body)) + "\n"
+	if strings.Contains(head, "\r\n") {
+		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+	}
+	return s
+}

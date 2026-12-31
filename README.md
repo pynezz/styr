@@ -32,6 +32,8 @@ cd your-project        # new, existing or completely empty
 styr                   # asks what your project is, then opens the dashboard
 ```
 
+The first line updates styr too. Already on the newest version? It says so and leaves.
+
 Give it a name and a purpose. styr adds the files that are missing, installs the
 commit guard and makes a first commit. Then your own Claude Code or Codex writes
 the plan and the first tasks while you watch them show up. No agent? Pick

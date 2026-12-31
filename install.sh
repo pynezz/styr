@@ -31,19 +31,22 @@ esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-verify() { # directory holding $asset and SHA256SUMS
-	(
-		cd "$1"
-		line=$(grep " $asset\$" SHA256SUMS) || exit 1
-		if command -v sha256sum >/dev/null; then
-			echo "$line" | sha256sum -c - >/dev/null
-		else
-			echo "$line" | shasum -a 256 -c - >/dev/null
-		fi
-	) || {
-		echo "styr: checksum of $asset does not match, not installing" >&2
-		exit 1
-	}
+fail() {
+	echo "styr: $1" >&2
+	exit 1
+}
+
+checksum() {
+	if command -v sha256sum >/dev/null; then
+		sha256sum <"$1"
+	else
+		shasum -a 256 <"$1"
+	fi | cut -d ' ' -f 1
+}
+
+matches() { # file, the SHA256SUMS that should list it as $asset
+	want=$(grep " $asset\$" "$2" | cut -d ' ' -f 1)
+	[ -n "$want" ] && [ "$(checksum "$1")" = "$want" ]
 }
 
 fetch() { # url, output file
@@ -56,28 +59,37 @@ fetch() { # url, output file
 	fi
 }
 
-# Both take the newest release from the list: "latest" skips pre-releases.
-download_plain() {
-	fetch "https://api.github.com/repos/$repo/releases?per_page=1" "$tmp/releases.json" || return 1
-	tag=$(tr ',' '\n' <"$tmp/releases.json" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
-	[ -n "$tag" ] || return 1
-	fetch "https://github.com/$repo/releases/download/$tag/$asset" "$tmp/$asset" &&
-		fetch "https://github.com/$repo/releases/download/$tag/SHA256SUMS" "$tmp/SHA256SUMS"
+# Sets $tag. Takes the first of the list, because "latest" skips pre-releases.
+find_newest() {
+	tag=
+	if fetch "https://api.github.com/repos/$repo/releases?per_page=1" "$tmp/releases.json"; then
+		tag=$(tr ',' '\n' <"$tmp/releases.json" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+	fi
+	if [ -z "$tag" ] && command -v gh >/dev/null; then
+		tag=$(gh release list --repo "$repo" --exclude-drafts --limit 1 --json tagName --jq '.[].tagName') || tag=
+	fi
+	[ -n "$tag" ]
 }
 
-download_gh() {
-	command -v gh >/dev/null || return 1
-	tag=$(gh release list --repo "$repo" --exclude-drafts --limit 1 --json tagName --jq '.[].tagName') || return 1
-	[ -n "$tag" ] || return 1
-	gh release download "$tag" --repo "$repo" --pattern "$asset" --pattern SHA256SUMS --dir "$tmp" --clobber
+download() { # name of a file in release $tag
+	fetch "https://github.com/$repo/releases/download/$tag/$1" "$tmp/$1" && return
+	command -v gh >/dev/null &&
+		gh release download "$tag" --repo "$repo" --pattern "$1" --dir "$tmp" --clobber
+}
+
+path_hint() {
+	case ":$PATH:" in
+	*":$bindir:"*) ;;
+	*) echo "Add it to your PATH:  export PATH=\"$bindir:\$PATH\"" ;;
+	esac
 }
 
 # On a real terminal a shine sweeps across the logo (about half a second).
 # Anywhere else it is plain text.
-banner() {
+banner() { # version
 	shiny=0
 	if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then shiny=1; fi
-	awk -v shiny="$shiny" '
+	awk -v shiny="$shiny" -v version="${1:+v$1}" '
 	function color(row, col, pos,   d) {
 		d = col + row - pos # the shine leans like the y does
 		if (d < 0) d = -d
@@ -105,8 +117,9 @@ banner() {
 	}
 	{ art[NR] = $0 }
 	END {
+		if (version != "") art[NR] = art[NR] "  " version
 		if (!shiny) { for (i = 1; i <= NR; i++) print art[i]; exit }
-		for (pos = -3; pos <= 36; pos += 3) {
+		for (pos = -3; pos <= 42; pos += 3) {
 			draw(pos)
 			system("sleep 0.04 2>/dev/null") # also flushes the frame
 			printf "\033[%dA", NR
@@ -123,21 +136,31 @@ ART
 	echo
 }
 
-banner
+# The version is part of the banner, so find out what there is to install first.
 if [ -n "$here" ] && [ -f "$here/dist/$asset" ]; then
-	verify "$here/dist"
+	matches "$here/dist/$asset" "$here/dist/SHA256SUMS" || fail "checksum of $asset does not match, not installing"
 	cp "$here/dist/$asset" "$tmp/styr"
+	chmod 755 "$tmp/styr"
+	banner "$("$tmp/styr" version 2>/dev/null | sed 's/^styr //')"
 elif [ -n "$here" ] && command -v go >/dev/null; then
+	# Always installs: unreleased changes still carry the last version number.
+	banner "$(sed -n 's/^var version = "\(.*\)"$/\1/p' "$here/main.go")"
 	echo "Building from source..."
 	(cd "$here" && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$tmp/styr" .)
 else
-	echo "Downloading the newest release..."
-	download_plain || download_gh || {
-		echo "styr: could not download $asset from github.com/$repo (tried curl/wget, then gh)" >&2
-		exit 1
-	}
-	verify "$tmp"
-	cp "$tmp/$asset" "$tmp/styr"
+	missing="from github.com/$repo (tried curl/wget, then gh)"
+	find_newest || fail "could not find a release $missing"
+	banner "${tag#v}"
+	download SHA256SUMS || fail "could not download SHA256SUMS $missing"
+	if [ -x "$bindir/styr" ] && matches "$bindir/styr" "$tmp/SHA256SUMS"; then
+		echo "You already have the newest version. Nothing to do, no hassle."
+		path_hint
+		exit 0
+	fi
+	echo "Downloading $tag..."
+	download "$asset" || fail "could not download $asset $missing"
+	matches "$tmp/$asset" "$tmp/SHA256SUMS" || fail "checksum of $asset does not match, not installing"
+	mv "$tmp/$asset" "$tmp/styr"
 fi
 
 mkdir -p "$bindir"
@@ -145,8 +168,5 @@ chmod 755 "$tmp/styr"
 mv "$tmp/styr" "$bindir/styr"
 
 echo "Installed $bindir/styr"
-case ":$PATH:" in
-*":$bindir:"*) ;;
-*) echo "Add it to your PATH:  export PATH=\"$bindir:\$PATH\"" ;;
-esac
+path_hint
 echo "Next, in any folder:  styr"
