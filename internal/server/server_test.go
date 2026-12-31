@@ -149,3 +149,57 @@ func TestAgentRunReviewAndMerge(t *testing.T) {
 		t.Fatal("branches left behind: " + out)
 	}
 }
+
+// Two dashboards on the same repository, or a dashboard and `styr run`.
+func TestRunsFollowAnotherStyr(t *testing.T) {
+	s, h := newServer(t)
+	m, err := agent.NewManager(s.Repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := m.Start(agent.Options{Kind: "task", Runner: "fake", Prompt: "do it"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+	if st := getState(t, h); len(st.Runs) != 1 || st.Runs[0].Status != agent.Review {
+		t.Fatalf("the new run did not show up: %+v", st.Runs)
+	}
+	if err := m.Merge(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st := getState(t, h); st.Runs[0].Status != agent.Merged {
+		t.Fatalf("still %s", st.Runs[0].Status)
+	}
+	if err := m.Discard(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st := getState(t, h); len(st.Runs) != 0 {
+		t.Fatalf("a discarded run is still listed: %+v", st.Runs)
+	}
+}
+
+func TestRunOfAnotherLiveStyrIsLeftAlone(t *testing.T) {
+	s, h := newServer(t)
+	other := exec.Command("sleep", "60")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(s.Repo.Dir, ".git", "styr", "runs", "0123456789ab")
+	_ = os.MkdirAll(dir, 0o700)
+	b, _ := json.Marshal(agent.Run{ID: "0123456789ab", Status: agent.Running, PID: other.Process.Pid})
+	_ = os.WriteFile(filepath.Join(dir, "run.json"), b, 0o600)
+	if st := getState(t, h); len(st.Runs) != 1 || st.Runs[0].Status != agent.Running {
+		t.Fatalf("%+v", st.Runs)
+	}
+	for _, action := range []string{"discard", "stop"} {
+		if w := call(h, "POST", "/api/runs/0123456789ab/"+action, "{}"); w.Code == 200 {
+			t.Error(action + " worked on a run another styr is following")
+		}
+	}
+	_ = other.Process.Kill()
+	_ = other.Wait()
+	if st := getState(t, h); st.Runs[0].Status != agent.Stopped {
+		t.Fatalf("its styr is gone, but it is still %s", st.Runs[0].Status)
+	}
+}

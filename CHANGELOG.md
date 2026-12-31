@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-31
+
+### Fixed
+
+- An open dashboard follows agent runs that another styr starts, merges or discards, without a restart.
+- Projects that keep their git hooks in the repository no longer get styr's hooks written into those files. They live in `.git` and call the project's own. Run `styr guard install` once to clean up after 0.2.0.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

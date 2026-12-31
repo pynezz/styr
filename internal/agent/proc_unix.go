@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"errors"
 	"os/exec"
 	"syscall"
 	"time"
@@ -22,4 +23,13 @@ func kill(c *exec.Cmd) {
 	pid := c.Process.Pid
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	time.AfterFunc(5*time.Second, func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+}
+
+// alive reports whether a process exists, also when it belongs to someone else.
+func alive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }

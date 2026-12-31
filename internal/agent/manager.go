@@ -61,6 +61,7 @@ type Run struct {
 	Result  string  `json:"result,omitempty"`
 	CostUSD float64 `json:"cost_usd,omitempty"`
 	Plan    *Plan   `json:"plan,omitempty"`
+	PID     int     `json:"pid,omitempty"` // the styr process that follows it
 }
 
 // Manager owns the runs of one repository.
@@ -72,7 +73,8 @@ type Manager struct {
 
 	mu     sync.Mutex
 	runs   map[string]*Run
-	cancel map[string]func()
+	saved  map[string]time.Time // when each run.json was last written
+	cancel map[string]func()    // runs this process follows
 	wg     sync.WaitGroup
 }
 
@@ -83,23 +85,48 @@ func NewManager(r *gitx.Repo) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{repo: r, dir: filepath.Join(common, "styr"), configDir: guard.ConfigDir(), Max: 3,
-		runs: map[string]*Run{}, cancel: map[string]func(){}}
+		runs: map[string]*Run{}, saved: map[string]time.Time{}, cancel: map[string]func(){}}
+	m.sync()
+	return m, nil
+}
+
+// sync picks up runs that another styr on the same repository started, changed
+// or discarded. The files are the record. Call it with mu held.
+func (m *Manager) sync() {
 	names, _ := filepath.Glob(filepath.Join(m.dir, "runs", "*", "run.json"))
+	found := map[string]bool{}
 	for _, n := range names {
+		id := filepath.Base(filepath.Dir(n))
+		st, err := os.Stat(n)
+		if err != nil || !validID(id) {
+			continue
+		}
+		found[id] = true
+		if _, mine := m.cancel[id]; mine {
+			continue
+		}
+		if r := m.runs[id]; r != nil && r.Status != Running && m.saved[id].Equal(st.ModTime()) {
+			continue
+		}
 		b, err := os.ReadFile(n)
 		if err != nil {
 			continue
 		}
 		var run Run
-		if json.Unmarshal(b, &run) != nil || !validID(run.ID) {
+		if json.Unmarshal(b, &run) != nil || run.ID != id {
 			continue
 		}
-		if run.Status == Running {
+		if run.Status == Running && (run.PID == os.Getpid() || !alive(run.PID)) {
 			run.Status, run.Note = Stopped, "styr stopped while this run was active"
 		}
-		m.runs[run.ID] = &run
+		m.runs[id], m.saved[id] = &run, st.ModTime()
 	}
-	return m, nil
+	for id := range m.runs {
+		if _, mine := m.cancel[id]; !mine && !found[id] {
+			delete(m.runs, id)
+			delete(m.saved, id)
+		}
+	}
 }
 
 // ConfigDir is where runner configuration is read from.
@@ -144,6 +171,7 @@ func (m *Manager) persist(r *Run) {
 func (m *Manager) List() []Run {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.sync()
 	out := []Run{}
 	for _, r := range m.runs {
 		out = append(out, *r)
@@ -161,6 +189,7 @@ func (m *Manager) List() []Run {
 func (m *Manager) Get(id string) (Run, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.sync()
 	r, ok := m.runs[id]
 	if !ok {
 		return Run{}, errors.New("no such run")
@@ -237,7 +266,7 @@ func (m *Manager) Start(o Options, extra string) (Run, error) {
 		return Run{}, err
 	}
 	id := hex.EncodeToString(raw)
-	run := &Run{Options: o, ID: id, Status: Running, Base: base, Branch: "styr/" + id, Started: time.Now().Unix()}
+	run := &Run{Options: o, ID: id, Status: Running, Base: base, Branch: "styr/" + id, Started: time.Now().Unix(), PID: os.Getpid()}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -453,6 +482,10 @@ func (m *Manager) Stop(id string) error {
 	defer m.mu.Unlock()
 	c, ok := m.cancel[id]
 	if !ok {
+		m.sync()
+		if r := m.runs[id]; r != nil && r.Status == Running {
+			return errors.New("another styr is running that one, stop it there")
+		}
 		return errors.New("that run is not active")
 	}
 	c()
@@ -498,7 +531,10 @@ func (m *Manager) Merge(id string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r := m.runs[id]
+	r, ok := m.runs[id]
+	if !ok {
+		return nil // merged, and another styr has tidied it away already
+	}
 	r.Status = Merged
 	m.remove(r)
 	m.persist(r)
@@ -549,11 +585,12 @@ func (m *Manager) Files(id string) (*gitx.Repo, bool) {
 func (m *Manager) Discard(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.sync()
 	r, ok := m.runs[id]
 	if !ok {
 		return errors.New("no such run")
 	}
-	if _, active := m.cancel[id]; active {
+	if r.Status == Running {
 		return errors.New("stop the run first")
 	}
 	m.remove(r)

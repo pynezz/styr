@@ -260,3 +260,91 @@ func TestRejectsBadTerms(t *testing.T) {
 		}
 	}
 }
+
+// A project that keeps its hooks in git must not get ours added to them.
+func TestProjectHooksInGitStayClean(t *testing.T) {
+	r, s := setup(t)
+	bin := filepath.Join(t.TempDir(), "styr")
+	if out, err := exec.Command("go", "build", "-o", bin, "../..").CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	hook := func(name, body string) {
+		write(t, r, "tools/my hooks/"+name, "#!/bin/sh\n"+body)
+		if err := os.Chmod(filepath.Join(r.Dir, "tools/my hooks", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	hook("pre-commit", "echo pre-commit >> '"+log+"'\n")
+	hook("post-commit", "echo post-commit >> '"+log+"'\n")
+	git(t, r.Dir, "add", ".")
+	git(t, r.Dir, "commit", "-qm", "hooks")
+	git(t, r.Dir, "config", "core.hooksPath", "tools/my hooks")
+	clean := func(when string) {
+		t.Helper()
+		if out := git(t, r.Dir, "status", "--porcelain"); out != "" {
+			t.Fatalf("%s: %s", when, out)
+		}
+	}
+	// What 0.2.0 did to such a project.
+	if err := os.Rename(filepath.Join(r.Dir, "tools/my hooks/pre-commit"), filepath.Join(r.Dir, "tools/my hooks/pre-commit.local")); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range hookNames {
+		hook(n, strings.TrimPrefix(hookScript(n, bin, `"$0.local"`), "#!/bin/sh\n"))
+	}
+	for _, when := range []string{"first install", "second install"} {
+		if err := s.Install(bin); err != nil {
+			t.Fatal(err)
+		}
+		clean(when)
+		if st, err := s.Hooks(); err != nil || len(st.Missing) != 0 {
+			t.Fatalf("%s: %+v %v", when, st, err)
+		}
+	}
+	add(t, s, "topsecretname", "n")
+	tree := filepath.Join(t.TempDir(), "linked")
+	git(t, r.Dir, "worktree", "add", "-q", tree)
+	for _, dir := range []string{r.Dir, tree} {
+		_ = os.Remove(log)
+		try := func(text string) error {
+			if err := os.WriteFile(filepath.Join(dir, "f"), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(t, dir, "add", "f")
+			c := exec.Command("git", "commit", "-qm", "x")
+			c.Dir = dir
+			setsid(c)
+			return c.Run()
+		}
+		if try("topsecretname\n") == nil {
+			t.Fatal("the guard did not run in " + dir)
+		}
+		if err := try("fine\n"); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(log); string(b) != "pre-commit\npre-commit\npost-commit\n" {
+			t.Fatalf("the project's own hooks: %q", b)
+		}
+	}
+	if err := s.Uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	clean("uninstall")
+	if got := strings.TrimSpace(git(t, r.Dir, "config", "core.hooksPath")); got != "tools/my hooks" {
+		t.Fatal(got)
+	}
+}
+
+// Tools like husky generate an ignored folder. There the hooks can live in it.
+func TestIgnoredHooksFolderIsUsedAsBefore(t *testing.T) {
+	r, s := setup(t)
+	write(t, r, ".husky/_/.gitignore", "*\n")
+	git(t, r.Dir, "config", "core.hooksPath", ".husky/_")
+	if err := s.Install("styr"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.Hooks(); err != nil || len(st.Missing) != 0 || filepath.Base(st.Dir) != "_" {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
