@@ -118,7 +118,7 @@ func (s *Server) guardRoutes(get, write func(string, handler)) {
 
 // context gathers what the coordinator and task runs need to know.
 func (s *Server) context(o agent.Options) (string, error) {
-	return Context(s.Repo, o)
+	return Context(s.Repo, s.Agents, o)
 }
 
 func (s *Server) agentRoutes(get, write func(string, handler)) {
@@ -154,6 +154,16 @@ func (s *Server) agentRoutes(get, write func(string, handler)) {
 			return nil, s.Agents.Merge(id)
 		case "discard":
 			return nil, s.Agents.Discard(id)
+		case "redo":
+			run, err := s.Agents.Get(id)
+			if err != nil {
+				return nil, notFound{err}
+			}
+			extra, err := s.context(run.Options)
+			if err != nil {
+				extra = "" // the task may be gone by now, the job is still there
+			}
+			return s.Agents.Redo(id, s.Store.Redact(extra))
 		}
 		return nil, fmt.Errorf("unknown action")
 	})

@@ -108,6 +108,44 @@ func TestEditsThatAreRefusedChangeNothing(t *testing.T) {
 	}
 }
 
+func TestTwoTasksWithOneNumber(t *testing.T) {
+	r := repo(t)
+	for _, title := range []string{"mine", "third"} {
+		if _, err := CreateTask(r, NewTask{Title: title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// What a merge of two branches leaves behind.
+	theirs := "backlog/tasks/task-1 - theirs.md"
+	src := "---\nid: task-1\ntitle: 'theirs'\nstatus: To Do\nordinal: 5\n---\n\nText\n"
+	if err := os.WriteFile(filepath.Join(r.Dir, theirs), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := "Done"
+	if _, err := UpdateTask(r, "TASK-1", Patch{Status: &done}); err == nil {
+		t.Fatal("changed one of two tasks without knowing which")
+	}
+	if _, err := Renumber(r, "backlog/tasks/task-2 - third.md"); err == nil {
+		t.Error("renumbered a task that is alone with its number")
+	}
+	if _, err := Renumber(r, "README.md"); err == nil {
+		t.Error("renumbered something that is not a task")
+	}
+	got, err := Renumber(r, theirs)
+	if err != nil || got.ID != "TASK-3" || got.Path != "backlog/tasks/task-3 - theirs.md" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(r.Dir, got.Path)); string(b) != strings.Replace(src, "id: task-1", "id: TASK-3", 1) {
+		t.Fatalf("%q", b)
+	}
+	if _, err := os.Stat(filepath.Join(r.Dir, theirs)); err == nil {
+		t.Error("the old file is still there")
+	}
+	if a, err := UpdateTask(r, "TASK-1", Patch{Status: &done}); err != nil || a.Title != "mine" {
+		t.Fatal(err, a)
+	}
+}
+
 func TestReadsBacklogMdFile(t *testing.T) {
 	task := parseTask("x.md", []byte("---\nid: BACK-12.1\ntitle: >-\n  Folded\n  title\nstatus: Done\nassignee:\n  - '@a'\nlabels: [cli, 'web']\n---\n\n## Description\nHi\n"))
 	if task.ID != "BACK-12.1" || task.Title != "Folded title" || task.Assignee[0] != "@a" || len(task.Labels) != 2 {

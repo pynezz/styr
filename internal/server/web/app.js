@@ -31,9 +31,16 @@ const act = (fn, reload = true) => async (e) => {
 
 const look = (fn) => act(fn, false);
 
-const STATUS = { review: ["warning", "◆", "Needs review"], running: ["live", "●", "Running"], done: ["good", "✓", "Done"], merged: ["good", "✓", "Merged"], failed: ["critical", "✕", "Failed"], blocked: ["critical", "⛔", "Blocked by guard"], stopped: ["serious", "■", "Stopped"] };
+const STATUS = { review: ["warning", "◆", "Needs review"], running: ["live", "●", "Running"], done: ["good", "✓", "Done"], merged: ["good", "✓", "Merged"], failed: ["critical", "✕", "Failed"], blocked: ["critical", "⛔", "Blocked by guard"], stopped: ["serious", "■", "Stopped"], replaced: ["good", "✓", "Redone"] };
 const badge = (tone, icon, label) => h("span", { class: "badge " + tone }, h("span", { class: "dot", "aria-hidden": "true" }, icon), label);
 const runBadge = (s) => badge(...(STATUS[s] || ["info", "●", s]));
+// Why a finished run cannot be merged into the current branch, if so.
+const clash = (r) => (r.conflicts || []).find((c) => !c.with);
+// The run that puts this one on top of the current branch, if there is one.
+const redo = (r) => state.runs.find((x) => x.redoes === r.id && ["running", "review"].includes(x.status));
+const jobName = (r) => (r.prompt.split("\n")[0] || r.kind) + (r.redoes ? " (redo)" : "");
+const listBadge = (r) => redo(r) ? (redo(r).status === "running" ? badge("live", "↻", "Being redone") : badge("info", "↻", "Redone")) : clash(r) ? badge("serious", "▲", "Conflict") : runBadge(r.status);
+const waiting = (r) => r.status === "review" && !redo(r);
 const ago = (sec) => {
   const d = Math.max(0, Date.now() / 1000 - sec);
   if (d < 60) return "just now";
@@ -74,12 +81,13 @@ function attention() {
   if (!state.head) add("warning", "◆", "Nothing is committed yet, and agents need a first commit", "#start");
   if (state.hooks.missing.length) add("serious", "▲", "The commit guard is not installed", "#guard");
   if (state.staged_findings) add("critical", "⛔", `${state.staged_findings} private term(s) in staged changes`, "#guard");
-  for (const r of state.runs) if (r.kind !== "setup" && ["review", "blocked", "failed"].includes(r.status)) add(STATUS[r.status][0], STATUS[r.status][1], `${STATUS[r.status][2]}: ${r.prompt.split("\n")[0] || r.kind}`, "#agents/" + r.id);
+  for (const r of state.runs) if (r.kind !== "setup" && !redo(r) && ["review", "blocked", "failed"].includes(r.status)) add(...(clash(r) ? ["serious", "▲", `Conflicts with ${state.branch}: ${jobName(r)}`] : [STATUS[r.status][0], STATUS[r.status][1], `${STATUS[r.status][2]}: ${jobName(r)}`]), "#agents/" + r.id);
   const open = new Set(state.board.tasks.filter((t) => !isDone(t)).map((t) => t.id.toLowerCase()));
   for (const t of state.board.tasks) {
     const waits = t.dependencies.filter((d) => open.has(d.toLowerCase()));
     if (!isDone(t) && t.status.toLowerCase().includes("progress") && waits.length) add("warning", "◆", `${t.id} is in progress but waits for ${waits.join(", ")}`, "#tasks");
   }
+  for (const t of state.board.tasks) if (twin(t) && state.board.tasks.find((x) => x.id.toLowerCase() === t.id.toLowerCase()) === t) add("serious", "▲", `Two tasks are called ${t.id}: ${t.title}, and ${twin(t).title}`, "#tasks");
   if (state.missing.length) add("info", "●", "Missing: " + state.missing.join(", "), "#start");
   if (state.dirty.length) add("info", "●", `${state.dirty.length} uncommitted change(s)`, "#commits");
   return out;
@@ -104,7 +112,7 @@ function overview() {
   const tasks = state.board.tasks;
   const done = tasks.filter(isDone).length;
   const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
-  const review = state.runs.filter((r) => r.status === "review").length;
+  const review = state.runs.filter(waiting).length;
   const running = state.runs.filter((r) => r.status === "running").length;
   const week = state.activity.slice(-7).reduce((a, b) => a + b, 0);
   const stat = (n, label, extra) => card("stat", null, h("div", { class: "n" }, n), h("div", { class: "l" }, label), extra);
@@ -218,12 +226,15 @@ const prioBadge = (t) => PRIO[t.priority] ? badge(...PRIO[t.priority], t.priorit
 const giveToAgent = (t) => { Object.assign(ui.launch, { kind: "task", task_id: t.id, prompt: "Complete task " + t.id + ": " + t.title }); $("drawer").hidden = true; location.hash = "#agents"; };
 
 // The task as it is on disk: it may have changed while the drawer was open.
-const latest = async (t) => { await refresh(); return state.board.tasks.find((x) => x.id === t.id) || t; };
+const latest = async (t) => { await refresh(); return state.board.tasks.find((x) => x.path === t.path) || t; };
+// Another task with the same number, which happens when two branches each add one.
+const twin = (t) => state.board.tasks.find((x) => x.path !== t.path && x.id.toLowerCase() === t.id.toLowerCase());
 
 function taskDrawer(t) {
   const close = drawer(
     h("p", { class: "muted small" }, `${t.id} · ${t.path}`),
     h("h1", {}, t.title),
+    twin(t) ? h("p", { class: "clash" }, badge("serious", "▲", "Same number"), ` "${twin(t).title}" is called ${t.id} too. `, h("button", { class: "small", onclick: act(async () => { t = await api("/api/tasks/renumber", "POST", { path: t.path }); close(); toast("Now called " + t.id); }) }, "Give this one a new number"), ` Tasks that wait for ${t.id} will wait for the other one.`) : null,
     h("div", { class: "line", style: "margin:12px 0" },
       h("label", { class: "field" }, "Status", h("select", { value: t.status, onchange: act(async (e) => { await api("/api/tasks/" + encodeURIComponent(t.id), "PATCH", { status: e.target.value }); }) }, ...state.board.statuses.map((s) => h("option", {}, s)))),
       h("button", { class: "primary", onclick: () => giveToAgent(t) }, "Give to an agent"),
@@ -329,6 +340,22 @@ function launcher() {
       h("button", { class: "primary" }, "Start agent")));
 }
 
+function conflictNotes(run) {
+  const names = (c) => c.files.flatMap((f, i) => [i ? ", " : null, h("code", {}, f)]);
+  const files = (c) => c.files.length ? [" in ", ...names(c)] : [];
+  const link = (r) => h("a", { href: "#agents/" + r.id }, jobName(r));
+  const again = redo(run), old = state.runs.find((r) => r.id === run.redoes);
+  if (again) return [h("p", { class: "clash" }, listBadge(run), again.status === "running" ? " An agent is putting this on top of " : " There is a version of this on top of ", state.branch, ": ", link(again), again.status === "running" ? "." : ". Merge that one instead.")];
+  const second = old && clash(old)?.files.length && run.status === "review" ? h("p", { class: "clash" }, badge("info", "↻", "Redo"), " Read these extra carefully, they clashed the first time: ", ...names(clash(old)), ".") : null;
+  return [second, ...(run.conflicts || []).map((c) => {
+    const other = state.runs.find((r) => r.id === c.with);
+    if (c.with && !other) return null;
+    return h("p", { class: "clash" }, ...(other
+      ? [badge("warning", "◆", "Overlap"), " Clashes with ", link(other), ...files(c), ". Whichever you merge last will conflict."]
+      : [badge("serious", "▲", "Conflict"), ` Clashes with ${state.branch}`, ...files(c), ". An agent can redo it on top of ", state.branch, ", or you merge ", h("code", {}, run.branch), " by hand."]));
+  })];
+}
+
 function runDetail(id) {
   const box = card("", null, empty("Loading run…"));
   const log = h("div", { class: "log mono" });
@@ -345,14 +372,17 @@ function runDetail(id) {
       if (status === "running" && run.status !== "running") refresh(false).catch(() => {});
       if (run.status !== status) {
         status = run.status;
-        const button = (label, action, cls, confirmText) => h("button", { class: cls, onclick: act(async () => { if (confirmText && !confirm(confirmText)) return; await api(`/api/runs/${id}/${action}`, "POST", {}); if (action === "discard") { ui.run = null; location.hash = "#agents"; } else render(); }) }, label);
-        top.replaceChildren(h("div", { class: "line", style: "align-items:center;margin-bottom:10px" }, runBadge(run.status), h("strong", { class: "grow" }, run.prompt.split("\n")[0] || run.kind),
+        const known = state.runs.find((r) => r.id === id) || run;
+        const button = (label, action, cls, confirmText) => h("button", { class: cls, onclick: act(async () => { if (confirmText && !confirm(confirmText)) return; const out = await api(`/api/runs/${id}/${action}`, "POST", {}); if (action === "redo") { ui.run = out.id; location.hash = "#agents/" + out.id; } else if (action === "discard") { ui.run = null; location.hash = "#agents"; } else render(); }) }, label);
+        top.replaceChildren(h("div", { class: "line", style: "align-items:center;margin-bottom:10px" }, runBadge(run.status), h("strong", { class: "grow" }, jobName(run)),
           run.status === "running" ? button("Stop", "stop", "danger") : null,
-          run.status === "review" ? button("Merge into " + state.branch, "merge", "primary") : null,
+          waiting(run) && clash(known) ? button("Redo on " + state.branch, "redo", "primary") : null,
+          waiting(run) && !clash(known) ? button("Merge into " + state.branch, "merge", "primary") : null,
           run.status !== "running" ? button("Discard", "discard", "danger", "Delete this run, its branch and its log?") : null),
-          h("p", { class: "muted small" }, `${run.kind} · ${run.runner} · started ${ago(run.started)}${run.cost_usd ? ` · $${run.cost_usd.toFixed(2)}` : ""}${run.branch ? " · " + run.branch : ""}${run.note ? " · " + run.note : ""}`));
+          h("p", { class: "muted small" }, `${run.kind} · ${run.runner} · started ${ago(run.started)}${run.cost_usd ? ` · $${run.cost_usd.toFixed(2)}` : ""}${run.branch ? " · " + run.branch : ""}${run.note ? " · " + run.note : ""}`),
+          ...conflictNotes(known));
         const kids = [];
-        if (run.plan) kids.push(h("h2", { style: "margin-top:16px" }, "Proposed jobs"), h("p", {}, run.plan.summary), h("ul", { class: "rows" }, ...run.plan.jobs.map((j) => h("li", {}, h("span", { class: "badge" }, j.kind), h("span", { class: "grow", title: j.prompt }, j.title, h("div", { class: "muted small" }, j.why)),
+        if (run.plan) kids.push(h("h2", { style: "margin-top:16px" }, "Proposed jobs"), h("p", {}, run.plan.summary), h("ul", { class: "rows" }, ...run.plan.jobs.map((j) => h("li", {}, h("span", { class: "badge" }, j.kind), h("span", { class: "grow", title: j.prompt }, j.title, h("div", { class: "muted small" }, j.why), j.files?.length ? h("div", { class: "muted small mono" }, j.files.join(", ")) : null),
           h("button", { class: "small", onclick: act(async () => { await api("/api/tasks", "POST", { title: j.title, description: j.prompt }); toast("Added to the board"); }) }, "Add task"),
           h("button", { class: "small", onclick: () => { Object.assign(ui.launch, { kind: j.kind, prompt: j.prompt, task_id: j.task_id || "" }); ui.run = null; location.hash = "#agents"; } }, "Prepare run")))));
         else if (run.result) kids.push(h("h2", { style: "margin-top:16px" }, "Result"), markdown(run.result));
@@ -377,7 +407,7 @@ function agents() {
   return [head("Agents", coordinate),
     h("div", { class: "grid" },
       card("c7", "Start a job", launcher()),
-      card("c5", "Runs", state.runs.length ? h("div", { class: "scroll" }, h("ul", { class: "rows" }, ...state.runs.map((r) => h("li", { class: "click", "aria-current": r.id === id, onclick: () => { ui.run = r.id; location.hash = "#agents/" + r.id; } }, runBadge(r.status), h("span", { class: "grow" }, r.prompt.split("\n")[0] || r.kind), h("span", { class: "muted small" }, ago(r.started)))))) : empty("Each agent works on its own branch. You review the diff before anything reaches your files.")),
+      card("c5", "Runs", state.runs.length ? h("div", { class: "scroll" }, h("ul", { class: "rows" }, ...state.runs.map((r) => h("li", { class: "click", "aria-current": r.id === id, onclick: () => { ui.run = r.id; location.hash = "#agents/" + r.id; } }, listBadge(r), h("span", { class: "grow" }, jobName(r)), h("span", { class: "muted small" }, ago(r.started)))))) : empty("Each agent works on its own branch. You review the diff before anything reaches your files.")),
       exists ? h("div", { class: "c12" }, runDetail(id)) : null)];
 }
 
@@ -488,7 +518,7 @@ function chrome() {
   $("pname").textContent = state.name;
   $("pbranch").textContent = state.branch;
   document.title = state.name + " · styr";
-  const count = { tasks: state.board.tasks.filter((t) => !isDone(t)).length, agents: state.runs.filter((r) => ["running", "review"].includes(r.status)).length, guard: state.staged_findings };
+  const count = { tasks: state.board.tasks.filter((t) => !isDone(t)).length, agents: state.runs.filter((r) => r.status === "running" || waiting(r)).length, guard: state.staged_findings };
   const shown = Object.entries(PAGES).filter(([id]) => ui.more || page() === id || !useful[id] || useful[id]());
   const rest = Object.keys(PAGES).length - shown.length;
   $("nav").replaceChildren(...shown.map(([id, [label]]) => h("a", { href: "#" + id, "aria-current": page() === id ? "page" : null }, label, count[id] ? h("b", {}, String(count[id])) : null)),

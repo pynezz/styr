@@ -607,7 +607,7 @@ func runCmd(repo *gitx.Repo, store *guard.Store, args []string) error {
 	if err != nil {
 		return err
 	}
-	extra, err := server.Context(repo, o)
+	extra, err := server.Context(repo, m, o)
 	if err != nil {
 		return err
 	}

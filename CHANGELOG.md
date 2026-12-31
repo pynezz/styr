@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- See trouble before you press Merge: a finished run says if it clashes with your branch or with another run, and in which files. Needs git 2.38 or newer.
+- "Redo on main" for a run that clashes: styr puts the work on top of your branch, an agent sorts out the parts that do not fit, and you review it like any other run.
+- The coordinator knows what is already under way, and says which files each job it proposes will touch, so the jobs stay out of each other's way.
+
+### Fixed
+
+- Agents no longer fight over the changelog. styr puts each line under `[Unreleased]` when you merge, also if you made a release while the agent was working.
+- Two tasks with the same number, which is what you get when two branches each add one, no longer means that you change the wrong one. styr points them out and gives one a new number.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

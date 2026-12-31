@@ -23,7 +23,7 @@ type Kind struct {
 // Kinds are the built in jobs.
 var Kinds = []Kind{
 	{ID: "task", Name: "Task", About: "Carry out one well defined piece of work.", Edits: true,
-		brief: "Carry out the job below. Keep the change focused, follow AGENTS.md, and add a line under [Unreleased] in CHANGELOG.md if users would notice the change."},
+		brief: "Carry out the job below. Keep the change focused, follow AGENTS.md, and add a line under [Unreleased] in CHANGELOG.md if users would notice the change. Leave the lines that are already there as they are."},
 	{ID: "research", Name: "Research", About: "Investigate a question and report with sources. Changes nothing.", Web: true,
 		brief: "Research the question below. Answer first, then the evidence with links or file:line references. Say what you could not verify."},
 	{ID: "verify-docs", Name: "Verify docs", About: "Check that the docs still match the code. Changes nothing.",
@@ -33,7 +33,7 @@ var Kinds = []Kind{
 	{ID: "security-audit", Name: "Security audit", About: "Review the code for vulnerabilities. Changes nothing.",
 		brief: "Audit this repository for security problems: injection, authentication and authorisation, secrets handling, cryptography, path handling, unsafe deserialisation, dependencies and CI. For each finding give severity, file:line, how it could be exploited and the fix. Report only what you can trace in the code, and say what you did not cover."},
 	{ID: "coordinator", Name: "Coordinator", About: "Read the project state and propose the next jobs.",
-		brief: "You are the project coordinator. Study the plans, tasks and recent history, then propose at most 6 next jobs that can each be done independently. Do not do them yourself."},
+		brief: "You are the project coordinator. Study the plans, tasks and recent history, then propose at most 6 next jobs that can each be done independently. Do not do them yourself.\n\nThe jobs run at the same time, each on its own copy of the project, and are merged one by one. Two jobs that change the same file will clash. So look up which files each job will probably change and list them, leaving out CHANGELOG.md. Do not propose two jobs that need the same file, or one that needs a file from the work already under way: make them one job, or leave the later one out and mention it in the summary."},
 	{ID: Setup, Name: "Set up", About: "Turn a name and a purpose into a plan, docs and first tasks.", Edits: true, apply: true,
 		brief: `You are setting up a project so that people and coding agents can start working on it right away. The person gave you its name and purpose below. Everything else is up to you. If there is code here already, look through it first and describe what is really there.
 
@@ -62,7 +62,7 @@ func KindByID(id string) (Kind, bool) {
 	return Kind{}, false
 }
 
-const planSchema = `{"type":"object","required":["summary","jobs"],"properties":{"summary":{"type":"string"},"jobs":{"type":"array","maxItems":6,"items":{"type":"object","required":["title","kind","prompt","why"],"properties":{"title":{"type":"string"},"kind":{"enum":["task","research","verify-docs","write-docs","security-audit"]},"prompt":{"type":"string"},"why":{"type":"string"},"task_id":{"type":"string"}}}}}}`
+const planSchema = `{"type":"object","required":["summary","jobs"],"properties":{"summary":{"type":"string"},"jobs":{"type":"array","maxItems":6,"items":{"type":"object","required":["title","kind","prompt","why","files"],"properties":{"title":{"type":"string"},"kind":{"enum":["task","research","verify-docs","write-docs","security-audit"]},"prompt":{"type":"string"},"why":{"type":"string"},"task_id":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}}}}}}`
 
 // Runner is an agent command line tool.
 type Runner struct {

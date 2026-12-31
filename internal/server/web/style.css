@@ -116,6 +116,7 @@ table.data { border-collapse: collapse; width: 100%; }
 .diff .add { background: color-mix(in srgb, var(--good) 16%, transparent); }
 .diff .del { background: color-mix(in srgb, var(--critical) 14%, transparent); }
 .diff .hunk { color: var(--accent); }
+.clash { margin: 0 0 10px; overflow-wrap: anywhere; }
 .log { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; }
 .log .tool { color: var(--muted); }
 .log .error { color: var(--critical); }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -187,6 +188,24 @@ func (b Board) Find(id string) (Task, bool) {
 		}
 	}
 	return Task{}, false
+}
+
+// One is Find for when it matters which task you get.
+func (b Board) One(id string) (Task, error) {
+	var out Task
+	for _, t := range b.Tasks {
+		if !strings.EqualFold(t.ID, id) {
+			continue
+		}
+		if out.ID != "" {
+			return Task{}, fmt.Errorf("there are two tasks called %s, give one of them a new number first", t.ID)
+		}
+		out = t
+	}
+	if out.ID == "" {
+		return Task{}, errors.New("no such task")
+	}
+	return out, nil
 }
 
 func slug(s string) string {
@@ -376,9 +395,9 @@ func UpdateTask(r *gitx.Repo, id string, p Patch) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	t, ok := b.Find(id)
-	if !ok {
-		return Task{}, errors.New("no such task")
+	t, err := b.One(id)
+	if err != nil {
+		return Task{}, err
 	}
 	full, err := r.SafePath(t.Path)
 	if err != nil {
@@ -464,6 +483,51 @@ func UpdateTask(r *gitx.Repo, id string, p Patch) (Task, error) {
 		nt.Status = t.Status
 	}
 	return nt, nil
+}
+
+// Renumber gives a task the next free number. Two branches that each add a task
+// pick the same one, and git sees nothing wrong with that.
+func Renumber(r *gitx.Repo, path string) (Task, error) {
+	b, err := ReadBoard(r)
+	if err != nil {
+		return Task{}, err
+	}
+	i := slices.IndexFunc(b.Tasks, func(t Task) bool { return t.Path == path })
+	if i < 0 {
+		return Task{}, errors.New("no such task")
+	}
+	t := b.Tasks[i]
+	if _, err := b.One(t.ID); err == nil {
+		return t, fmt.Errorf("%s is the only one with that number", t.ID)
+	}
+	next, err := nextNumber(r)
+	if err != nil {
+		return t, err
+	}
+	from, err := r.SafePath(t.Path)
+	if err != nil {
+		return t, err
+	}
+	src, err := os.ReadFile(from)
+	if err != nil {
+		return t, err
+	}
+	prefix := readConfig(r).prefix
+	rel := fmt.Sprintf("%s/%s-%d - %s.md", filepath.ToSlash(filepath.Dir(t.Path)), strings.ToLower(prefix), next, slug(t.Title))
+	to, err := r.SafePath(rel)
+	if err != nil {
+		return t, err
+	}
+	if _, err := os.Lstat(to); err == nil {
+		return t, fmt.Errorf("%s exists already", rel)
+	}
+	out := setField(string(src), "id", fmt.Sprintf("%s-%d", strings.ToUpper(prefix), next))
+	if err := gitx.WriteFile(to, []byte(out), 0o644); err != nil {
+		return t, err
+	}
+	nt := parseTask(rel, []byte(out))
+	nt.Completed = t.Completed
+	return nt, os.Remove(from)
 }
 
 func bodyOf(src string) string { _, b := splitFrontmatter(src); return b }

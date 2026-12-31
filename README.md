@@ -82,6 +82,14 @@ secret scanner such as gitleaks in CI.
 `coordinator` that proposes the next jobs. Each run gets its own git worktree and
 branch. You read the diff, then merge or discard.
 
+Several at once is fine. styr says which finished runs clash with your branch or
+with each other before you merge anything, and it sorts out the changelog, which
+everybody wants to write in. Want fewer clashes? Small jobs, different files.
+
+They clash anyway? Press **Redo on main**. styr puts the work on top of what you
+have now, and an agent sorts out only the parts that do not fit. You read the
+diff again, and the first attempt stays around until you merge the second.
+
 The one exception is the setup run that starts a project. It goes in by itself,
 but only if all it did was write `README.md`, `AGENTS.md`, `PLAN.md`,
 `CHANGELOG.md`, `SECURITY.md` or task files. If it touched anything else, it

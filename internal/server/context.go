@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -11,7 +10,7 @@ import (
 )
 
 // Context writes the project facts a run needs into its prompt.
-func Context(r *gitx.Repo, o agent.Options) (string, error) {
+func Context(r *gitx.Repo, m *agent.Manager, o agent.Options) (string, error) {
 	if o.Kind == agent.Setup {
 		guide, err := project.TaskGuide(r)
 		return "## Task files\n\n" + guide, err
@@ -25,9 +24,9 @@ func Context(r *gitx.Repo, o agent.Options) (string, error) {
 	}
 	var s strings.Builder
 	if o.TaskID != "" {
-		t, ok := board.Find(o.TaskID)
-		if !ok {
-			return "", errors.New("no such task")
+		t, err := board.One(o.TaskID)
+		if err != nil {
+			return "", err
 		}
 		fmt.Fprintf(&s, "## Task %s: %s\n\nFile: %s. Tick its acceptance criteria as you meet them.\n\n%s\n", t.ID, t.Title, t.Path, t.Body)
 	}
@@ -38,6 +37,7 @@ func Context(r *gitx.Repo, o agent.Options) (string, error) {
 				fmt.Fprintf(&s, "- %s [%s] %s (depends on: %s)\n", t.ID, t.Status, t.Title, strings.Join(t.DependsOn, ", "))
 			}
 		}
+		underWay(&s, m)
 		commits, err := project.Commits(r, 20)
 		if err != nil {
 			return "", err
@@ -51,4 +51,33 @@ func Context(r *gitx.Repo, o agent.Options) (string, error) {
 		}
 	}
 	return s.String(), nil
+}
+
+// underWay lists the runs that are not merged yet, so that nobody plans the
+// same work twice or sends two agents into the same file.
+func underWay(s *strings.Builder, m *agent.Manager) {
+	runs, redone := m.List(), map[string]bool{}
+	for _, r := range runs {
+		if r.Status == agent.Running || r.Status == agent.Review {
+			redone[r.Redoes] = true
+		}
+	}
+	title := "\n## Work already under way\n\n"
+	for _, r := range runs {
+		k, _ := agent.KindByID(r.Kind)
+		if !k.Edits || redone[r.ID] || (r.Status != agent.Running && r.Status != agent.Review) {
+			continue
+		}
+		job, _, _ := strings.Cut(r.Prompt, "\n")
+		state := "an agent is on it now"
+		if files := m.Changed(r); len(files) > 0 {
+			more := ""
+			if len(files) > 30 {
+				files, more = files[:30], fmt.Sprintf(" and %d more", len(files)-30)
+			}
+			state = "done, not merged yet, changes " + strings.Join(files, ", ") + more
+		}
+		fmt.Fprintf(s, "%s- %s (%s)\n", title, job, state)
+		title = ""
+	}
 }

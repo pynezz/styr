@@ -205,8 +205,10 @@ func (s *Server) state() (State, error) {
 		return s.waitingState(), nil
 	}
 	r := s.Repo
+	runs := s.Agents.List()
+	s.Agents.Check(runs)
 	st := State{Name: project.Name(r), Fresh: project.Fresh(r), Path: tilde(r.Dir), Version: s.Version, Branch: r.Branch(), Dirty: []string{},
-		Runs: s.Agents.List(), Runners: agent.Runners(s.Agents.ConfigDir()), Kinds: agent.Kinds, Missing: project.Missing(r)}
+		Runs: runs, Runners: agent.Runners(s.Agents.ConfigDir()), Kinds: agent.Kinds, Missing: project.Missing(r)}
 	st.Head, _ = r.Line("rev-parse", "-q", "--verify", "HEAD")
 	files, err := r.Files()
 	if err != nil {
@@ -319,6 +321,15 @@ func (s *Server) projectRoutes(get, write func(string, handler)) {
 			return nil, err
 		}
 		return project.CreateTask(s.Repo, in)
+	})
+	write("POST /api/tasks/renumber", func(r *http.Request) (any, error) {
+		in, err := body[struct {
+			Path string `json:"path"`
+		}](r)
+		if err != nil {
+			return nil, err
+		}
+		return project.Renumber(s.Repo, in.Path)
 	})
 	write("PATCH /api/tasks/{id}", func(r *http.Request) (any, error) {
 		in, err := body[project.Patch](r)

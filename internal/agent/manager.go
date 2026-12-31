@@ -46,6 +46,8 @@ const (
 	Failed  = "failed"
 	Stopped = "stopped"
 	Merged  = "merged"
+
+	Replaced = "replaced" // somebody merged a redo of it
 )
 
 // Run is one agent job.
@@ -62,6 +64,11 @@ type Run struct {
 	CostUSD float64 `json:"cost_usd,omitempty"`
 	Plan    *Plan   `json:"plan,omitempty"`
 	PID     int     `json:"pid,omitempty"` // the styr process that follows it
+
+	Redoes string `json:"redoes,omitempty"` // the run this one puts on top of the current version
+
+	Conflicts []Conflict `json:"conflicts,omitempty"` // see Check, never saved
+	clashes   []string   // files a redo has to sort out
 }
 
 // Manager owns the runs of one repository.
@@ -76,6 +83,10 @@ type Manager struct {
 	saved  map[string]time.Time // when each run.json was last written
 	cancel map[string]func()    // runs this process follows
 	wg     sync.WaitGroup
+
+	tryMu sync.Mutex
+	tried map[string]verdict // merges tried out, by the two commits
+	logs  map[string]string  // the changelog each commit only added to
 }
 
 // NewManager loads earlier runs.
@@ -237,7 +248,10 @@ func (m *Manager) Prompt(k Kind, o Options, extra string) string {
 }
 
 // Start launches a run. extra is context gathered by the caller.
-func (m *Manager) Start(o Options, extra string) (Run, error) {
+func (m *Manager) Start(o Options, extra string) (Run, error) { return m.start(o, extra, nil) }
+
+// start launches a run, on top of the work of an old one if there is one.
+func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 	k, ok := KindByID(o.Kind)
 	if !ok {
 		return Run{}, fmt.Errorf("unknown kind %q", o.Kind)
@@ -267,6 +281,9 @@ func (m *Manager) Start(o Options, extra string) (Run, error) {
 	}
 	id := hex.EncodeToString(raw)
 	run := &Run{Options: o, ID: id, Status: Running, Base: base, Branch: "styr/" + id, Started: time.Now().Unix(), PID: os.Getpid()}
+	if old != nil {
+		run.Redoes, k.brief = old.ID, redoBrief
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -286,6 +303,11 @@ func (m *Manager) Start(o Options, extra string) (Run, error) {
 		return Run{}, err
 	}
 	cmd, err := command(*rn, k, o)
+	if err == nil && old != nil {
+		var clashes string
+		clashes, err = m.carry(run, old)
+		extra = clashes + "\n" + extra
+	}
 	if err == nil {
 		err = os.MkdirAll(m.runDir(id), 0o700)
 	}
@@ -316,11 +338,11 @@ func (m *Manager) Start(o Options, extra string) (Run, error) {
 	m.runs[id] = run
 	m.persist(run)
 	m.wg.Add(1)
-	go m.follow(run, k, cmd, out, log, link, &stopped)
+	go m.follow(run, old, k, cmd, out, log, link, &stopped)
 	return *run, nil
 }
 
-func (m *Manager) follow(run *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser, log *os.File, link []byte, stopped *bool) {
+func (m *Manager) follow(run, old *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser, log *os.File, link []byte, stopped *bool) {
 	defer m.wg.Done()
 	defer log.Close()
 	res := outcome{}
@@ -363,6 +385,12 @@ func (m *Manager) follow(run *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser, log
 		}
 	case changed:
 		status = Review
+		if left := m.unsettled(run, old); len(left) > 0 {
+			status, note = Failed, "it left conflict markers in "+strings.Join(left, ", ")
+			if serr == nil {
+				note = store.Redact(note)
+			}
+		}
 	}
 	if cerr != nil {
 		note = cerr.Error()
@@ -538,36 +566,7 @@ func (m *Manager) Merge(id string) error {
 	r.Status = Merged
 	m.remove(r)
 	m.persist(r)
-	return nil
-}
-
-func (m *Manager) merge(run *Run) error {
-	// Unstaged work elsewhere is fine: git refuses on its own if the merge
-	// would overwrite any of it.
-	staged, err := m.repo.Line("diff", "--cached", "--name-only")
-	if err != nil {
-		return err
-	}
-	if staged != "" {
-		return errors.New("commit or unstage your staged changes before merging")
-	}
-	store, err := guard.Open(m.repo)
-	if err != nil {
-		return err
-	}
-	found, err := store.Range("HEAD.." + run.Branch)
-	if err != nil {
-		return err
-	}
-	if len(found) > 0 {
-		return fmt.Errorf("the branch %s contains private terms (%s at %s:%d), so it cannot be merged", run.Branch, found[0].Label, found[0].Path, found[0].Line)
-	}
-	if _, err := m.repo.Bytes("merge", "--no-ff", "-q", "-m", "Merge agent run "+run.ID, run.Branch); err != nil {
-		if _, aerr := m.repo.Bytes("merge", "--abort"); aerr != nil {
-			return err // git refused to start the merge
-		}
-		return fmt.Errorf("merge conflict, nothing was changed; merge %s by hand: %w", run.Branch, err)
-	}
+	m.replace(r)
 	return nil
 }
 

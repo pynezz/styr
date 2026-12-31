@@ -118,7 +118,7 @@ var releaseRe = regexp.MustCompile(`^## +\[?([^\]\s]+)\]?(?:\([^)]*\))?(?:\s*[-â
 
 // Changelog parses the project's changelog, if it has one.
 func Changelog(r *gitx.Repo) (string, []Release) {
-	for _, name := range []string{"CHANGELOG.md", "Changelog.md", "changelog.md", "docs/CHANGELOG.md", "CHANGES.md", "HISTORY.md"} {
+	for _, name := range ChangelogNames {
 		b, ok := readSmall(r, name, 4<<20)
 		if !ok {
 			continue

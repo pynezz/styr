@@ -21,6 +21,8 @@ type Plan struct {
 		Prompt string `json:"prompt"`
 		Why    string `json:"why"`
 		TaskID string `json:"task_id,omitempty"`
+		// Where the job will probably change something.
+		Files []string `json:"files,omitempty"`
 	} `json:"jobs"`
 }
 
