@@ -8,6 +8,7 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -21,7 +22,11 @@ jobs:
           git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')" \
             fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
-      - run: test -z "$(gofmt -l .)"
+      - name: Ensure Go is available
+        run: command -v go >/dev/null || { brew install go && echo "$(brew --prefix go)/bin" >> "$GITHUB_PATH"; }
+      - run: |
+          unformatted=$(gofmt -l .)
+          test -z "$unformatted"
       - run: go vet ./...
       - run: go test ./...
       - run: for f in internal/server/web/*.js; do node --check --input-type=module < "$f"; done
