@@ -149,4 +149,4 @@ case ":$PATH:" in
 *":$bindir:"*) ;;
 *) echo "Add it to your PATH:  export PATH=\"$bindir:\$PATH\"" ;;
 esac
-echo "Next, in any project:  styr init && styr"
+echo "Next, in any folder:  styr"
