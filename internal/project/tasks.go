@@ -61,6 +61,7 @@ func BacklogDir(r *gitx.Repo) string {
 }
 
 type config struct {
+	name     string
 	statuses []string
 	prefix   string
 	initial  string
@@ -86,6 +87,7 @@ func readConfig(r *gitx.Repo) config {
 			c.prefix = s
 		}
 		c.initial = m.str("default_status")
+		c.name = m.str("project_name")
 		break
 	}
 	if c.initial == "" {
@@ -217,21 +219,13 @@ type NewTask struct {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// CreateTask writes a new task file with the next free number.
-func CreateTask(r *gitx.Repo, in NewTask) (Task, error) {
-	in.Title = oneLine(in.Title)
-	if in.Title == "" {
-		return Task{}, errors.New("a task needs a title")
-	}
-	cfg := readConfig(r)
-	if in.Status == "" {
-		in.Status = cfg.initial
-	}
+// nextNumber is the first task number nothing uses, archived tasks included.
+func nextNumber(r *gitx.Repo) (int, error) {
 	dir := BacklogDir(r)
 	next := 1
 	b, err := ReadBoard(r)
 	if err != nil {
-		return Task{}, err
+		return 0, err
 	}
 	ids := []string{}
 	for _, t := range b.Tasks {
@@ -245,6 +239,58 @@ func CreateTask(r *gitx.Repo, in NewTask) (Task, error) {
 		if n, err := strconv.Atoi(strings.SplitN(numRe.FindString(id)+" ", " ", 2)[0]); err == nil && n >= next {
 			next = n + 1
 		}
+	}
+	return next, nil
+}
+
+// TaskGuide shows an agent exactly how a task file looks in this project.
+func TaskGuide(r *gitx.Repo) (string, error) {
+	cfg := readConfig(r)
+	n, err := nextNumber(r)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`Tasks are Markdown files in %[1]s/tasks/. The next free number is %[2]d. The first file would be
+"%[1]s/tasks/%[3]s-%[2]d - Short-title.md" and look exactly like this:
+
+---
+id: %[4]s-%[2]d
+title: 'Short title'
+status: %[5]s
+assignee: []
+created_date: %[6]s
+labels: []
+dependencies: []
+priority: high
+---
+
+## Description
+
+What to do and why, in a few sentences.
+
+## Acceptance Criteria
+
+- [ ] #1 Something that can be checked
+- [ ] #2 Something else that can be checked
+
+priority is high, medium or low. dependencies lists ids, for example [%[4]s-%[2]d].
+`, BacklogDir(r), n, strings.ToLower(cfg.prefix), strings.ToUpper(cfg.prefix), quoteYAML(cfg.initial), quoteYAML(now())), nil
+}
+
+// CreateTask writes a new task file with the next free number.
+func CreateTask(r *gitx.Repo, in NewTask) (Task, error) {
+	in.Title = oneLine(in.Title)
+	if in.Title == "" {
+		return Task{}, errors.New("a task needs a title")
+	}
+	cfg := readConfig(r)
+	if in.Status == "" {
+		in.Status = cfg.initial
+	}
+	dir := BacklogDir(r)
+	next, err := nextNumber(r)
+	if err != nil {
+		return Task{}, err
 	}
 	id := fmt.Sprintf("%s-%d", strings.ToUpper(cfg.prefix), next)
 	var s strings.Builder

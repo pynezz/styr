@@ -43,11 +43,37 @@ func exists(r *gitx.Repo, name string) bool {
 	return false
 }
 
+// Sentences in the templates that the project's purpose replaces.
+var placeholders = map[string]string{
+	"README.md": "One paragraph on what this project is and who it is for.",
+	"AGENTS.md": "What this project does and where the important code lives.",
+	"PLAN.md":   "What done looks like.",
+}
+
+func render(file, name, purpose string) (string, error) {
+	b, err := templates.ReadFile("templates/" + file)
+	if err != nil {
+		return "", err
+	}
+	s := string(b)
+	// The name goes in first, so a purpose containing {{NAME}} is left alone.
+	s = strings.ReplaceAll(s, "{{NAME}}", name)
+	if p := placeholders[file]; p != "" && purpose != "" {
+		s = strings.Replace(s, p, purpose, 1)
+	}
+	return s, nil
+}
+
+func boardConfig(name string) string {
+	return "project_name: " + quoteYAML(name) + "\ndefault_status: 'To Do'\nstatuses: ['To Do', 'In Progress', 'Done']\nlabels: []\ndate_format: yyyy-mm-dd hh:mm\ntask_prefix: 'task'\n"
+}
+
 // Init adds what is missing and never touches what is there. It returns the
 // paths it created or extended.
-func Init(r *gitx.Repo) ([]string, error) {
+func Init(r *gitx.Repo) ([]string, error) { return initAs(r, filepath.Base(r.Dir), "") }
+
+func initAs(r *gitx.Repo, name, purpose string) ([]string, error) {
 	done := []string{}
-	name := filepath.Base(r.Dir)
 	create := func(rel string, body []byte) error {
 		full, err := r.SafePath(rel)
 		if err != nil {
@@ -69,18 +95,17 @@ func Init(r *gitx.Repo) ([]string, error) {
 		return err
 	}
 	for _, n := range Missing(r) {
-		b, err := templates.ReadFile("templates/" + n)
+		s, err := render(n, name, purpose)
 		if err != nil {
 			return done, err
 		}
-		if err := create(n, []byte(strings.ReplaceAll(string(b), "{{NAME}}", name))); err != nil {
+		if err := create(n, []byte(s)); err != nil {
 			return done, err
 		}
 	}
 	dir := BacklogDir(r)
 	if _, err := os.Stat(filepath.Join(r.Dir, "backlog.config.yml")); err != nil {
-		cfg := "project_name: " + quoteYAML(name) + "\ndefault_status: 'To Do'\nstatuses: ['To Do', 'In Progress', 'Done']\nlabels: []\ndate_format: yyyy-mm-dd hh:mm\ntask_prefix: 'task'\n"
-		if err := create(dir+"/config.yml", []byte(cfg)); err != nil {
+		if err := create(dir+"/config.yml", []byte(boardConfig(name))); err != nil {
 			return done, err
 		}
 	}

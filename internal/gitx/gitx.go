@@ -6,6 +6,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,19 +23,44 @@ type Repo struct {
 	Env []string
 }
 
+// ErrNotRepo means there is no repository there yet. Other failures, such as a
+// repository owned by someone else, keep git's own message.
+var ErrNotRepo = errors.New("not inside a git repository")
+
 // Open resolves path to the root of the working tree that contains it.
 func Open(path string) (*Repo, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
+	if _, err := os.Stat(abs); errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s is %w", abs, ErrNotRepo)
+	}
 	r := &Repo{Dir: abs}
 	top, err := r.Line("rev-parse", "--show-toplevel")
 	if err != nil {
-		return nil, fmt.Errorf("%s is not inside a git repository", abs)
+		if strings.Contains(err.Error(), "not a git repository") {
+			return nil, fmt.Errorf("%s is %w", abs, ErrNotRepo)
+		}
+		return nil, err
 	}
 	r.Dir = filepath.FromSlash(top)
 	return r, nil
+}
+
+// Create makes a new repository in dir, and dir itself if needed.
+func Create(dir string) (*Repo, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return nil, err
+	}
+	if _, err := (&Repo{Dir: abs}).Line("init", "-q"); err != nil {
+		return nil, err
+	}
+	return Open(abs)
 }
 
 // Error carries git's own message.
@@ -49,7 +75,11 @@ func (e *Error) Error() string {
 	if msg == "" {
 		msg = e.Err.Error()
 	}
-	return fmt.Sprintf("git %s: %s", e.Args[0], msg)
+	args := e.Args
+	for len(args) > 2 && args[0] == "-c" {
+		args = args[2:]
+	}
+	return fmt.Sprintf("git %s: %s", args[0], msg)
 }
 
 func (r *Repo) run(stdin []byte, args ...string) ([]byte, error) {

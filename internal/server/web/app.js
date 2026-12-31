@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 let state = null;
 let stateText = "";
 // Form drafts and selections survive re-renders.
-const ui = { doc: null, run: null, launch: { kind: "task", runner: "claude", prompt: "", task_id: "", model: "", commands: false, budget: "" }, findMode: "staged" };
+const ui = { skipped: !!sessionStorage.getItem("styr-skipped"), start: null, note: "", more: false, doc: null, run: null, launch: { kind: "task", runner: "claude", prompt: "", task_id: "", model: "", commands: false, budget: "" }, findMode: "staged" };
 
 async function api(path, method = "GET", body) {
   const res = await fetch(path, { method, headers: method === "GET" ? {} : { "X-Styr": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -31,7 +31,7 @@ const act = (fn, reload = true) => async (e) => {
 
 const look = (fn) => act(fn, false);
 
-const STATUS = { review: ["warning", "◆", "Needs review"], running: ["info", "●", "Running"], done: ["good", "✓", "Done"], merged: ["good", "✓", "Merged"], failed: ["critical", "✕", "Failed"], blocked: ["critical", "⛔", "Blocked by guard"], stopped: ["serious", "■", "Stopped"] };
+const STATUS = { review: ["warning", "◆", "Needs review"], running: ["live", "●", "Running"], done: ["good", "✓", "Done"], merged: ["good", "✓", "Merged"], failed: ["critical", "✕", "Failed"], blocked: ["critical", "⛔", "Blocked by guard"], stopped: ["serious", "■", "Stopped"] };
 const badge = (tone, icon, label) => h("span", { class: "badge " + tone }, h("span", { class: "dot", "aria-hidden": "true" }, icon), label);
 const runBadge = (s) => badge(...(STATUS[s] || ["info", "●", s]));
 const ago = (sec) => {
@@ -70,15 +70,16 @@ function drawer(...kids) {
 function attention() {
   const out = [];
   const add = (tone, icon, text, href) => out.push({ tone, icon, text, href });
+  if (!state.head) add("warning", "◆", "Nothing is committed yet, and agents need a first commit", "#start");
   if (state.hooks.missing.length) add("serious", "▲", "The commit guard is not installed", "#guard");
   if (state.staged_findings) add("critical", "⛔", `${state.staged_findings} private term(s) in staged changes`, "#guard");
-  for (const r of state.runs) if (["review", "blocked", "failed"].includes(r.status)) add(STATUS[r.status][0], STATUS[r.status][1], `${STATUS[r.status][2]}: ${r.prompt.split("\n")[0] || r.kind}`, "#agents/" + r.id);
+  for (const r of state.runs) if (r.kind !== "setup" && ["review", "blocked", "failed"].includes(r.status)) add(STATUS[r.status][0], STATUS[r.status][1], `${STATUS[r.status][2]}: ${r.prompt.split("\n")[0] || r.kind}`, "#agents/" + r.id);
   const open = new Set(state.board.tasks.filter((t) => !isDone(t)).map((t) => t.id.toLowerCase()));
   for (const t of state.board.tasks) {
     const waits = t.dependencies.filter((d) => open.has(d.toLowerCase()));
     if (!isDone(t) && t.status.toLowerCase().includes("progress") && waits.length) add("warning", "◆", `${t.id} is in progress but waits for ${waits.join(", ")}`, "#tasks");
   }
-  if (state.missing.length) add("warning", "◆", "Missing: " + state.missing.join(", "), "#docs");
+  if (state.missing.length) add("info", "●", "Missing: " + state.missing.join(", "), "#start");
   if (state.dirty.length) add("info", "●", `${state.dirty.length} uncommitted change(s)`, "#commits");
   return out;
 }
@@ -105,24 +106,115 @@ function overview() {
   const review = state.runs.filter((r) => r.status === "review").length;
   const running = state.runs.filter((r) => r.status === "running").length;
   const week = state.activity.slice(-7).reduce((a, b) => a + b, 0);
-  const stat = (n, label, extra) => card("c3 stat", null, h("div", { class: "n" }, n), h("div", { class: "l" }, label), extra);
+  const stat = (n, label, extra) => card("stat", null, h("div", { class: "n" }, n), h("div", { class: "l" }, label), extra);
   const notes = attention();
   const plans = state.docs.filter((d) => d.total > 0);
-  return [
-    head("Overview", state.missing.length ? h("button", { class: "primary", onclick: act(async () => { const r = await api("/api/init", "POST", {}); await api("/api/guard/install", "POST", {}); toast("Created " + (r.created.join(", ") || "nothing new")); }) }, "Set up this project") : null),
-    h("div", { class: "grid" },
-      stat(pct + "%", `${done} of ${tasks.length} tasks done`, h("div", { class: "meter" }, h("i", { style: `width:${pct}%` }))),
-      stat(String(tasks.filter((t) => !isDone(t) && t.status !== state.board.statuses[0]).length), "tasks in flight"),
-      stat(String(running), `agents running, ${review} waiting for review`),
-      stat(String(week), "commits in the last 7 days"),
-      card("c6", "Needs your attention", notes.length ? h("ul", { class: "rows" }, ...notes.slice(0, 10).map((n) => h("li", {}, badge(n.tone, n.icon, ""), h("a", { class: "grow", href: n.href }, n.text)))) : empty("Nothing is waiting on you.")),
-      card("c6", "Plan progress", plans.length ? h("ul", { class: "rows" }, ...plans.slice(0, 8).map((d) => h("li", { class: "click", onclick: () => { ui.doc = { path: d.path }; location.hash = "#docs"; } }, h("span", { class: "grow" }, d.title), h("span", { class: "muted small" }, `${d.done}/${d.total}`), h("div", { class: "meter mini", style: "width:100px;margin:0" }, h("i", { style: `width:${(d.done / d.total) * 100}%` }))))) : empty("Checklists in your Markdown files show up here.")),
-      card("c5", "Commit activity, last 12 weeks", heatmap(state.activity)),
-      card("c7", "Latest commits", commitList(state.commits.slice(0, 6)))),
+  const open = new Set(tasks.filter((t) => !isDone(t)).map((t) => t.id.toLowerCase()));
+  const next = tasks.filter((t) => !isDone(t) && t.status === state.board.statuses[0] && !t.dependencies.some((d) => open.has(d.toLowerCase())));
+  const top = [
+    head("Overview", state.missing.length ? h("button", { onclick: () => { location.hash = "#start"; } }, "Set up this project") : null),
+    ui.note ? h("section", { class: "card note" }, badge("warning", "◆", "Heads up"), h("span", {}, ui.note), h("button", { class: "small", onclick: () => { ui.note = ""; render(); } }, "Got it")) : null,
+    setupCard()];
+  if (!tasks.length && state.runs.some((r) => r.kind === "setup" && r.status === "running")) return top;
+  // Cards show up once there is something to put in them.
+  return [...top,
+    h("div", { class: "stats" },
+      tasks.length ? stat(pct + "%", `${done} of ${tasks.length} tasks done`, h("div", { class: "meter" }, h("i", { style: `width:${pct}%` }))) : null,
+      tasks.length ? stat(String(tasks.filter((t) => !isDone(t) && t.status !== state.board.statuses[0]).length), "tasks in flight") : null,
+      state.runs.length ? stat(String(running), `agents running, ${review} waiting for review`) : null,
+      state.commits.length ? stat(String(week), "commits in the last 7 days") : null),
+    h("div", { class: "cards" },
+      next.length ? card("", "Up next", h("ul", { class: "rows" }, ...next.slice(0, 5).map((t) => h("li", {}, h("a", { class: "grow", href: "#tasks", onclick: (e) => { e.preventDefault(); taskDrawer(t); } }, t.title), prioBadge(t), h("button", { class: "small", onclick: () => giveToAgent(t) }, "Give to an agent")))))
+        : tasks.length ? null : card("", "Up next", empty("No tasks yet."), h("button", { onclick: newTaskDrawer }, "Add the first one")),
+      card("", "Needs your attention", notes.length ? h("ul", { class: "rows" }, ...notes.slice(0, 10).map((n) => h("li", {}, badge(n.tone, n.icon, ""), h("a", { class: "grow", href: n.href }, n.text)))) : empty("Nothing. Go build something.")),
+      plans.length ? card("", "Plan progress", h("ul", { class: "rows" }, ...plans.slice(0, 8).map((d) => h("li", { class: "click", onclick: () => { ui.doc = { path: d.path }; location.hash = "#docs"; } }, h("span", { class: "grow" }, d.title), h("span", { class: "muted small" }, `${d.done}/${d.total}`), h("div", { class: "meter mini", style: "width:100px;margin:0" }, h("i", { style: `width:${(d.done / d.total) * 100}%` })))))) : null,
+      state.commits.length ? card("", "Latest commits", commitList(state.commits.slice(0, 6))) : null,
+      state.commits.length > 5 ? card("wide", "Commit activity, last 12 weeks", heatmap(state.activity)) : null),
   ];
 }
 
+/* ---------- starting a project ---------- */
+
+const wordmark = () => h("span", {}, "st", h("span", { class: "y" }, "y"), "r");
+const mark = () => h("img", { class: "mark", src: "mark.svg", alt: "" });
+
+function start() {
+  const ready = state.runners.filter((r) => r.available);
+  ui.start ??= { name: state.name, purpose: "", runner: ready[0]?.id || "" };
+  const d = ui.start;
+  const name = h("input", { required: true, maxlength: 80, autocomplete: "off", placeholder: "Project name…", "aria-label": "Project name", value: d.name, oninput: (e) => { d.name = e.target.value; } });
+  const purpose = h("textarea", { rows: 2, maxlength: 4000, placeholder: "What is this project about?", "aria-label": "What is this project about?", value: d.purpose, oninput: (e) => { d.purpose = e.target.value; },
+    onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.target.form.requestSubmit(); } } });
+  const helper = ready.length
+    ? h("label", { class: "small muted" }, "Then ", h("select", { "aria-label": "Agent", value: d.runner, onchange: (e) => { d.runner = e.target.value; } }, ...ready.map((r) => h("option", { value: r.id }, r.name)), h("option", { value: "" }, "nobody")), " writes the plan and the first tasks, on your own account.")
+    : h("p", { class: "small muted" }, "No coding agent found, so you get the files and take it from there.");
+  const form = h("form", { class: "window", onsubmit: act(async () => {
+    const r = await api("/api/start", "POST", { name: d.name, purpose: d.purpose, runner: d.runner });
+    ui.start = null;
+    ui.note = r.note || "";
+    ui.skipped = true;
+    history.replaceState(null, "", "#overview");
+  }) },
+    h("div", { class: "bar", "aria-hidden": "true" }, h("i"), h("i"), h("i"), mark(), wordmark()),
+    h("div", { class: "ask" }, mark(), h("h1", {}, "What’s your project?"), h("p", { class: "muted" }, "Give it a name and a short purpose."), name, purpose,
+      h("button", { class: "primary" }, "▶  Start project"), helper,
+      h("p", { class: "small muted" }, state.subfolder ? `It gets its own folder in ${state.path}.` : `It lives in ${state.path}.`, " Files you already have stay as they are.")));
+  requestAnimationFrame(() => { if (document.activeElement === document.body) { name.focus(); name.select(); } });
+  return [h("div", { class: "start" }, form, h("div", { class: "just", "aria-hidden": "true" }, "Just start."),
+    state.waiting ? null : h("button", { class: "quiet", onclick: () => { ui.skipped = true; sessionStorage.setItem("styr-skipped", "1"); if (page() === "start") location.hash = "#overview"; else render(); } }, "Not now, take me to the dashboard"))];
+}
+
+// The card keeps its own element, so redrawing the page does not restart it.
+let live = null;
+function setupCard() {
+  const run = state.runs.find((r) => r.kind === "setup");
+  if (!run || (run.status !== "running" && sessionStorage.getItem("setup-" + run.id))) return null;
+  if (live?.id === run.id && live.status === run.status) return live.el;
+  const el = h("section", { class: "card setup " + run.status });
+  live = { id: run.id, status: run.status, el };
+  const what = run.prompt.split("\n")[0];
+  const close = h("button", { class: "small", onclick: () => { sessionStorage.setItem("setup-" + run.id, "1"); render(); } }, "Got it");
+  const top = (title, sub, ...right) => h("div", { class: "top" }, mark(), h("div", { style: "flex:1;min-width:0" }, h("h2", { style: "margin:0;font-size:17px" }, title), sub), ...right);
+  if (run.status !== "running") {
+    const words = { merged: "Ready. Go build your thing.", done: "Nothing needed changing.", review: "Set up, but have a look before it goes in", blocked: "The guard stopped a private term from getting in", stopped: "Setup was stopped", failed: "Setup did not work out" };
+    const again = h("button", { class: "primary", onclick: act(async () => { await api("/api/runs", "POST", { kind: "setup", runner: run.runner, prompt: run.prompt }); }) }, "Try again");
+    el.append(top(words[run.status] || run.status, run.note ? h("div", { class: "muted" }, run.note) : null,
+      ["failed", "stopped"].includes(run.status) ? again : null, ["review", "blocked"].includes(run.status) ? h("button", { class: "primary", onclick: () => { location.hash = "#agents/" + run.id; } }, "Have a look") : null, close));
+    if (run.result) el.append(h("div", { style: "margin-top:10px" }, markdown(run.result)));
+    return el;
+  }
+  const now = h("div", { class: "now", "aria-live": "polite" }, "Warming up…");
+  const files = h("div", { class: "files" });
+  const tasks = h("div", { class: "sprout" });
+  const seen = new Set();
+  el.append(top(what, now, h("button", { class: "small danger", onclick: act(async () => { await api(`/api/runs/${run.id}/stop`, "POST", {}); }) }, "Stop")), files, tasks);
+  let from = 0;
+  const tick = async () => {
+    if (live?.el !== el) return;
+    try {
+      const [{ run: r, events }, p] = await Promise.all([api(`/api/runs/${run.id}?from=${from}`), api(`/api/runs/${run.id}/preview`)]);
+      from += events.length;
+      const said = events.filter((e) => e.type === "text" && e.text.trim()).pop();
+      if (said) now.textContent = said.text.trim();
+      if (r.status !== "running") return void refresh(true);
+      files.replaceChildren(...["PLAN.md", "AGENTS.md", "README.md"].map((f) => p.docs.includes(f) ? badge("good", "✓", f) : badge("info", "○", f)));
+      for (const t of p.tasks) {
+        if (seen.has(t.id)) continue;
+        seen.add(t.id);
+        tasks.append(h("div", { class: "task" }, t.title, h("div", { class: "line small muted", style: "gap:6px;margin-top:6px;align-items:center" }, t.id, prioBadge(t), t.checks ? `0/${t.checks}` : null)));
+      }
+    } catch { /* styr is busy or gone, the next round will tell */ }
+    setTimeout(tick, 1000);
+  };
+  tick();
+  return el;
+}
+
 /* ---------- tasks ---------- */
+
+const PRIO = { high: ["serious", "▲"], medium: ["warning", "◆"], low: ["info", "▽"] };
+const prioBadge = (t) => PRIO[t.priority] ? badge(...PRIO[t.priority], t.priority) : null;
+const giveToAgent = (t) => { Object.assign(ui.launch, { kind: "task", task_id: t.id, prompt: "Complete task " + t.id + ": " + t.title }); $("drawer").hidden = true; location.hash = "#agents"; };
 
 function taskDrawer(t) {
   drawer(
@@ -130,7 +222,7 @@ function taskDrawer(t) {
     h("h1", {}, t.title),
     h("div", { class: "line", style: "margin:12px 0" },
       h("label", { class: "field" }, "Status", h("select", { value: t.status, onchange: act(async (e) => { await api("/api/tasks/" + encodeURIComponent(t.id), "PATCH", { status: e.target.value }); }) }, ...state.board.statuses.map((s) => h("option", {}, s)))),
-      h("button", { class: "primary", onclick: () => { Object.assign(ui.launch, { kind: "task", task_id: t.id, prompt: "Complete task " + t.id + ": " + t.title }); $("drawer").hidden = true; location.hash = "#agents"; } }, "Give to an agent")),
+      h("button", { class: "primary", onclick: () => giveToAgent(t) }, "Give to an agent")),
     t.checks.length ? h("ul", { class: "rows" }, ...t.checks.map((c, i) => h("li", {}, h("label", { class: "check" }, h("input", { type: "checkbox", checked: c.done, onchange: act(async () => { await api("/api/tasks/" + encodeURIComponent(t.id), "PATCH", { check: i }); }) }), c.text)))) : null,
     markdown(t.body.replace(/^\s*- \[[ xX]\] .*$/gm, "")));
 }
@@ -145,7 +237,6 @@ function newTaskDrawer() {
 }
 
 function tasks() {
-  const prio = { high: ["serious", "▲"], medium: ["warning", "◆"], low: ["info", "▽"] };
   const columns = state.board.statuses.map((s) => {
     const items = state.board.tasks.filter((t) => t.status === s);
     return h("div", { class: "col",
@@ -155,7 +246,7 @@ function tasks() {
       h("h2", {}, s, h("span", { class: "muted" }, String(items.length))),
       ...items.map((t) => h("button", { class: "task", draggable: "true", ondragstart: (e) => e.dataTransfer.setData("text/plain", t.id), onclick: () => taskDrawer(t) },
         h("div", {}, t.title),
-        h("div", { class: "line small muted", style: "gap:6px;margin-top:6px;align-items:center" }, t.id, prio[t.priority] ? badge(prio[t.priority][0], prio[t.priority][1], t.priority) : null, t.checks.length ? `${t.checks.filter((c) => c.done).length}/${t.checks.length}` : null, ...t.labels.map((l) => h("span", { class: "badge" }, l))))));
+        h("div", { class: "line small muted", style: "gap:6px;margin-top:6px;align-items:center" }, t.id, prioBadge(t), t.checks.length ? `${t.checks.filter((c) => c.done).length}/${t.checks.length}` : null, ...t.labels.map((l) => h("span", { class: "badge" }, l))))));
   });
   return [head("Tasks", h("span", { class: "muted small" }, state.board.dir + "/tasks/*.md"), h("button", { class: "primary", onclick: newTaskDrawer }, "New task")), h("div", { class: "board" }, ...columns)];
 }
@@ -202,7 +293,7 @@ function launcher() {
     location.hash = "#agents/" + run.id;
   }) },
     h("div", { class: "line" },
-      h("label", { class: "field" }, "Job type", h("select", { value: l.kind, onchange: (e) => { l.kind = e.target.value; about.textContent = state.kinds.find((k) => k.id === l.kind).about; } }, ...state.kinds.filter((k) => k.id !== "coordinator").map((k) => h("option", { value: k.id }, k.name)))),
+      h("label", { class: "field" }, "Job type", h("select", { value: l.kind, onchange: (e) => { l.kind = e.target.value; about.textContent = state.kinds.find((k) => k.id === l.kind).about; } }, ...state.kinds.filter((k) => !["coordinator", "setup"].includes(k.id)).map((k) => h("option", { value: k.id }, k.name)))),
       h("label", { class: "field" }, "Agent", h("select", { value: l.runner, onchange: bind("runner") }, ...state.runners.map((r) => h("option", { value: r.id, disabled: !r.available }, r.name + (r.available ? "" : " (not installed)"))))),
       h("label", { class: "field" }, "Task", h("select", { value: l.task_id, onchange: bind("task_id") }, h("option", { value: "" }, "none"), ...state.board.tasks.filter((t) => !isDone(t)).map((t) => h("option", { value: t.id }, `${t.id} ${t.title.slice(0, 40)}`))))),
     about,
@@ -364,22 +455,34 @@ function supply() {
 /* ---------- shell ---------- */
 
 const PAGES = { overview: ["Overview", overview], tasks: ["Tasks", tasks], docs: ["Plans and docs", docs], agents: ["Agents", agents], changelog: ["Changelog", changelog], commits: ["Commits", commits], guard: ["Guard", guardPage], supply: ["Supply chain", supply] };
-const page = () => { const p = location.hash.slice(1).split("/")[0]; return PAGES[p] ? p : "overview"; };
+const page = () => { const p = location.hash.slice(1).split("/")[0]; return p === "start" || PAGES[p] ? p : "overview"; };
+const starting = () => state.waiting || page() === "start" || (state.fresh && !ui.skipped && !state.runs.length);
+// Sections that have nothing to show yet stay under "More".
+const useful = { changelog: () => state.releases.some((r) => r.date) || state.releases.flatMap((r) => Object.values(r.groups).flat()).length > 1, commits: () => state.commits.length > 0, supply: () => state.code };
 
 function chrome() {
   $("pname").textContent = state.name;
   $("pbranch").textContent = state.branch;
   document.title = state.name + " · styr";
   const count = { tasks: state.board.tasks.filter((t) => !isDone(t)).length, agents: state.runs.filter((r) => ["running", "review"].includes(r.status)).length, guard: state.staged_findings };
-  $("nav").replaceChildren(...Object.entries(PAGES).map(([id, [label]]) => h("a", { href: "#" + id, "aria-current": page() === id ? "page" : null }, label, count[id] ? h("b", {}, String(count[id])) : null)));
+  const shown = Object.entries(PAGES).filter(([id]) => ui.more || page() === id || !useful[id] || useful[id]());
+  const rest = Object.keys(PAGES).length - shown.length;
+  $("nav").replaceChildren(...shown.map(([id, [label]]) => h("a", { href: "#" + id, "aria-current": page() === id ? "page" : null }, label, count[id] ? h("b", {}, String(count[id])) : null)),
+    ...(rest || ui.more ? [h("button", { onclick: () => { ui.more = !ui.more; chrome(); } }, ui.more ? "Less" : "More")] : []));
   $("foot").textContent = `styr ${state.version} · ${state.path}`;
 }
 
 function render() {
   if (!state) return;
-  chrome();
-  $("tip").hidden = true;
-  $("main").replaceChildren(...PAGES[page()][1]());
+  const view = starting() ? "start" : "dash";
+  const draw = () => {
+    document.body.dataset.view = view;
+    $("tip").hidden = true;
+    if (view === "start") document.title = "styr"; else chrome();
+    $("main").replaceChildren(...(view === "start" ? start() : PAGES[page()][1]()).filter(Boolean));
+  };
+  const changed = document.body.dataset.view && document.body.dataset.view !== view;
+  if (changed && document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(draw); else draw();
 }
 
 async function refresh(force) {
@@ -391,7 +494,7 @@ async function refresh(force) {
   // Never rebuild a page while someone is typing in it.
   const a = document.activeElement;
   const typing = a && $("main").contains(a) && ["INPUT", "TEXTAREA", "SELECT"].includes(a.tagName) && a.type !== "checkbox";
-  if (force || (!typing && !ui.editing)) render(); else chrome();
+  if (force || (!typing && !ui.editing)) render(); else if (!starting()) chrome();
 }
 
 addEventListener("hashchange", () => { ui.editing = false; $("drawer").hidden = true; if (page() !== "agents") ui.run = null; render(); });

@@ -12,6 +12,10 @@ import (
 
 // Context writes the project facts a run needs into its prompt.
 func Context(r *gitx.Repo, o agent.Options) (string, error) {
+	if o.Kind == agent.Setup {
+		guide, err := project.TaskGuide(r)
+		return "## Task files\n\n" + guide, err
+	}
 	if o.TaskID == "" && o.Kind != "coordinator" {
 		return "", nil
 	}

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -28,12 +29,13 @@ import (
 	"github.com/pynezz/styr/internal/supply"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 const usage = `styr: project dashboard and commit guard for people and agents
 
-  styr                      open the dashboard for this repository
-  styr init                 add missing project files and the commit guard
+  styr                      open the dashboard, or start a new project here
+  styr init                 add missing project files and the commit guard,
+                            without opening anything
   styr serve [-addr a] [-no-open]
 
   styr guard add [-label l] [-regex] [-word] [-case] [-global]
@@ -87,8 +89,14 @@ func run(args []string) error {
 		return initCmd(dir)
 	}
 	repo, err := gitx.Open(dir)
+	if errors.Is(err, gitx.ErrNotRepo) {
+		if cmd == "serve" {
+			return serve(nil, nil, dir, args)
+		}
+		return fmt.Errorf("%w (run `styr` to start a project there)", err)
+	}
 	if err != nil {
-		return fmt.Errorf("%w (run `styr init` to create one)", err)
+		return err
 	}
 	store, err := guard.Open(repo)
 	if err != nil {
@@ -96,7 +104,7 @@ func run(args []string) error {
 	}
 	switch cmd {
 	case "serve":
-		return serve(repo, store, args)
+		return serve(repo, store, dir, args)
 	case "guard":
 		return guardCmd(store, args)
 	case "hook":
@@ -122,19 +130,13 @@ func self() string {
 
 func initCmd(dir string) error {
 	repo, err := gitx.Open(dir)
+	if errors.Is(err, gitx.ErrNotRepo) {
+		if repo, err = gitx.Create(dir); err == nil {
+			fmt.Println("Created a new git repository.")
+		}
+	}
 	if err != nil {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-		c := exec.Command("git", "init", "-q", dir)
-		c.Stderr = os.Stderr
-		if err := c.Run(); err != nil {
-			return errors.New("git init failed")
-		}
-		if repo, err = gitx.Open(dir); err != nil {
-			return err
-		}
-		fmt.Println("Created a new git repository.")
+		return err
 	}
 	made, err := project.Init(repo)
 	for _, m := range made {
@@ -154,7 +156,8 @@ func initCmd(dir string) error {
 	return nil
 }
 
-func serve(repo *gitx.Repo, store *guard.Store, args []string) error {
+// serve opens the dashboard. Without a repo it asks what the project is first.
+func serve(repo *gitx.Repo, store *guard.Store, dir string, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:4173", "loopback address to listen on")
 	noOpen := fs.Bool("no-open", false, "do not open a browser")
@@ -178,18 +181,27 @@ func serve(repo *gitx.Repo, store *guard.Store, args []string) error {
 			return err
 		}
 	}
-	agents, err := agent.NewManager(repo)
-	if err != nil {
-		return err
-	}
 	token, err := server.NewToken()
 	if err != nil {
 		return err
 	}
-	s := &server.Server{Repo: repo, Store: store, Agents: agents, Token: token, Version: version, Bin: self()}
+	var s *server.Server
+	if repo == nil {
+		if dir, err = filepath.Abs(dir); err != nil {
+			return err
+		}
+		s = server.NewWaiting(dir, token, version, self())
+	} else {
+		agents, err := agent.NewManager(repo)
+		if err != nil {
+			return err
+		}
+		dir = repo.Dir
+		s = &server.Server{Repo: repo, Store: store, Agents: agents, Token: token, Version: version, Bin: self()}
+	}
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	url := "http://" + ln.Addr().String() + "/?token=" + token
-	fmt.Printf("styr %s is serving %s\n\n  %s\n\nCtrl+C to stop.\n", version, repo.Dir, url)
+	fmt.Printf("styr %s is serving %s\n\n  %s\n\nCtrl+C to stop.\n", version, dir, url)
 	if !*noOpen {
 		openBrowser(url)
 	}
@@ -202,7 +214,7 @@ func serve(repo *gitx.Repo, store *guard.Store, args []string) error {
 		_ = srv.Shutdown(c)
 	}()
 	err = srv.Serve(ln)
-	agents.Close()
+	s.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

@@ -23,6 +23,7 @@ import (
 
 	"github.com/pynezz/styr/internal/gitx"
 	"github.com/pynezz/styr/internal/guard"
+	"github.com/pynezz/styr/internal/project"
 )
 
 // Options is what a person chose when starting a run.
@@ -342,6 +343,15 @@ func (m *Manager) follow(run *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser, log
 			status = Failed
 		}
 	}
+	if status == Review && k.apply {
+		if ok, err := m.paperwork(run); err != nil || !ok {
+			note = "it changed more than the project files, so have a look first"
+		} else if err := m.merge(run); err != nil {
+			note = err.Error()
+		} else {
+			status = Merged
+		}
+	}
 	if serr == nil {
 		res.result = store.Redact(res.result)
 	}
@@ -352,7 +362,36 @@ func (m *Manager) follow(run *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser, log
 	run.Status, run.Note, run.Result, run.CostUSD, run.Plan = status, note, res.result, res.cost, res.plan
 	run.Ended = time.Now().Unix()
 	delete(m.cancel, run.ID)
+	if status == Merged {
+		m.remove(run)
+	}
 	m.persist(run)
+}
+
+// paperwork reports whether a run only wrote the Markdown files that describe
+// the project. Anything else, including links and deletions, needs a person.
+func (m *Manager) paperwork(run *Run) (bool, error) {
+	z, err := m.repo.Z("diff", "--raw", "-z", "--no-renames", "--no-ext-diff", run.Base, run.Branch, "--")
+	if err != nil {
+		return false, err
+	}
+	dir := project.BacklogDir(m.repo) + "/tasks/"
+	for i := 0; i+1 < len(z); i += 2 {
+		f := strings.Fields(z[i]) // :oldmode newmode oldhash newhash status
+		if len(f) != 5 || f[1] != "100644" || (f[4] != "A" && f[4] != "M") {
+			return false, nil
+		}
+		p := z[i+1]
+		switch p {
+		case "README.md", "AGENTS.md", "PLAN.md", "CHANGELOG.md", "SECURITY.md":
+			continue
+		}
+		name, ok := strings.CutPrefix(p, dir)
+		if !ok || strings.Contains(name, "/") || !strings.HasSuffix(name, ".md") {
+			return false, nil
+		}
+	}
+	return len(z) > 0, nil
 }
 
 var errBlocked = errors.New("the guard found private terms in the changes, nothing was committed")
@@ -454,6 +493,19 @@ func (m *Manager) Merge(id string) error {
 	if run.Status != Review {
 		return errors.New("only a run waiting for review can be merged")
 	}
+	if err := m.merge(&run); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.runs[id]
+	r.Status = Merged
+	m.remove(r)
+	m.persist(r)
+	return nil
+}
+
+func (m *Manager) merge(run *Run) error {
 	// Unstaged work elsewhere is fine: git refuses on its own if the merge
 	// would overwrite any of it.
 	staged, err := m.repo.Line("diff", "--cached", "--name-only")
@@ -480,13 +532,17 @@ func (m *Manager) Merge(id string) error {
 		}
 		return fmt.Errorf("merge conflict, nothing was changed; merge %s by hand: %w", run.Branch, err)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	r := m.runs[id]
-	r.Status = Merged
-	m.remove(r)
-	m.persist(r)
 	return nil
+}
+
+// Files gives access to what an active run has written so far. Only read files
+// through it: running git in a tree an agent is working in is not safe.
+func (m *Manager) Files(id string) (*gitx.Repo, bool) {
+	run, err := m.Get(id)
+	if err != nil || run.Status != Running {
+		return nil, false
+	}
+	return m.tree(&run), true
 }
 
 // Discard throws a run away, including its branch and log.

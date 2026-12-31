@@ -17,11 +17,11 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pynezz/styr/internal/agent"
 	"github.com/pynezz/styr/internal/gitx"
@@ -42,7 +42,9 @@ type Server struct {
 	Version string
 	Bin     string // path used in git hooks
 
-	writes sync.Mutex // one mutating request at a time
+	writes  sync.Mutex  // one mutating request at a time
+	waiting atomic.Bool // no repository yet, see NewWaiting
+	dir     string
 }
 
 // NewToken returns a fresh session token.
@@ -120,6 +122,10 @@ func (s *Server) guardRequests(next http.Handler) http.Handler {
 				}
 				r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 			}
+			if s.waiting.Load() && r.URL.Path != "/api/state" && r.URL.Path != "/api/start" {
+				reply(w, nil, errors.New("start the project first"))
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -156,6 +162,7 @@ func (s *Server) Handler() http.Handler {
 			reply(w, v, err)
 		})
 	}
+	s.startRoutes(get, write)
 	s.projectRoutes(get, write)
 	s.guardRoutes(get, write)
 	s.agentRoutes(get, write)
@@ -187,11 +194,18 @@ type State struct {
 	Runs      []agent.Run       `json:"runs"`
 	Runners   []agent.Runner    `json:"runners"`
 	Kinds     []agent.Kind      `json:"kinds"`
+	Fresh     bool              `json:"fresh"`     // nobody has said what this is yet
+	Waiting   bool              `json:"waiting"`   // there is no repository yet
+	Subfolder bool              `json:"subfolder"` // the project gets its own folder in Path
+	Code      bool              `json:"code"`
 }
 
 func (s *Server) state() (State, error) {
+	if s.waiting.Load() {
+		return s.waitingState(), nil
+	}
 	r := s.Repo
-	st := State{Name: filepath.Base(r.Dir), Path: r.Dir, Version: s.Version, Branch: r.Branch(), Dirty: []string{},
+	st := State{Name: project.Name(r), Fresh: project.Fresh(r), Path: tilde(r.Dir), Version: s.Version, Branch: r.Branch(), Dirty: []string{},
 		Runs: s.Agents.List(), Runners: agent.Runners(s.Agents.ConfigDir()), Kinds: agent.Kinds, Missing: project.Missing(r)}
 	st.Head, _ = r.Line("rev-parse", "-q", "--verify", "HEAD")
 	files, err := r.Files()
@@ -202,6 +216,7 @@ func (s *Server) state() (State, error) {
 		return st, err
 	}
 	st.Docs = project.Docs(r, files)
+	st.Code = project.HasCode(files)
 	st.Changelog, st.Releases = project.Changelog(r)
 	if st.Commits, err = project.Commits(r, 100); err != nil {
 		return st, err

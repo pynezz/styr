@@ -17,6 +17,7 @@ type Kind struct {
 	Edits bool   `json:"edits"` // may change files
 	Web   bool   `json:"web"`
 	brief string
+	apply bool // merge by itself when only project paperwork changed
 }
 
 // Kinds are the built in jobs.
@@ -33,7 +34,23 @@ var Kinds = []Kind{
 		brief: "Audit this repository for security problems: injection, authentication and authorisation, secrets handling, cryptography, path handling, unsafe deserialisation, dependencies and CI. For each finding give severity, file:line, how it could be exploited and the fix. Report only what you can trace in the code, and say what you did not cover."},
 	{ID: "coordinator", Name: "Coordinator", About: "Read the project state and propose the next jobs.",
 		brief: "You are the project coordinator. Study the plans, tasks and recent history, then propose at most 6 next jobs that can each be done independently. Do not do them yourself."},
+	{ID: Setup, Name: "Set up", About: "Turn a name and a purpose into a plan, docs and first tasks.", Edits: true, apply: true,
+		brief: `You are setting up a project so that people and coding agents can start working on it right away. The person gave you its name and purpose below. Everything else is up to you. If there is code here already, look through it first and describe what is really there.
+
+Do this, in this order. The person is watching the files appear, so write each one as soon as it is ready:
+
+1. PLAN.md: the goal in a sentence or two, then 2 to 4 milestones as "## " headings, each with a short "- [ ] " checklist.
+2. The first 4 to 8 tasks, one file each, most important first. Make them small enough for one sitting. The first one must be possible to start right now.
+3. AGENTS.md: replace the placeholder text with what you know. Leave a build command out rather than guess it.
+4. README.md: short and plain, what it is and who it is for.
+
+Where the purpose leaves something open, make a sensible choice and list it under "## Open questions" in PLAN.md. Do not ask and do not wait. Do not write code yet, and do not create other files. Files someone has already written stay as they are, except where they still hold placeholder text.
+
+Write in the language the person used, in a relaxed and direct tone. Finish with two or three sentences to the person: what you set up and what to start with.`},
 }
+
+// Setup is the kind that fills in a new project.
+const Setup = "setup"
 
 // KindByID finds a kind.
 func KindByID(id string) (Kind, bool) {

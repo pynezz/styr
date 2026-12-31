@@ -2,13 +2,24 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
 ### Added
 
+- Run `styr` anywhere, even in an empty folder: type a name and a purpose and the project is started.
+- A setup agent writes the plan, the docs and the first tasks while they show up live in the dashboard.
+- "Up next" on the overview, with a button that hands a task to an agent.
 - The No-Hassle License (0BSD underneath).
+
+### Changed
+
+- The dashboard wears the logo's colours, light and dark.
+- Sections and cards stay out of the way until there is something in them.
 
 ### Fixed
 
 - The installer works without the GitHub CLI and finds pre-releases.
+- Go 1.21 and later can fetch the right toolchain when building from source.
 
 ## [0.1.0] - 2026-12-31
 

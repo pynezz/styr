@@ -2,7 +2,7 @@
 
 ![logo-banner](./assets/styr-logo-banner.webp)
 
-**No hassle. That's the whole point.** Run `styr init`, run `styr`, go build your thing.
+**No hassle. That's the whole point.** Run `styr`, say what your project is, go build your thing.
 No account, no config to write, and it only adds what's missing.
 
 Self-configuring configuration files (not really, an agent writes them based on your intents, laid out while you're steering).
@@ -11,6 +11,12 @@ No special environment variables that we made up for this project specifically. 
 *(Okay, we actually did make up some environment variables, but that was before the idea of self-configuring configuration files. This project is dynamic too, and the important part is that you didn't even need to know there were any variables to begin with.)*
 
 ![styr overview](./assets/overview.webp)
+
+And that's not just a pretty picture, it actually does that:
+
+![Typing a name and a purpose, then the plan and tasks appearing](./assets/demo.webp)
+
+*(Demo agent, so it fits in a few seconds. The real Claude needed about a minute. Go get some tea.)*
 
 > [sty:r]; Norwegian meaning steering, order, and control. Also often a word that means a hassle, more than just a minor inconvenience
 > The latter meaning is applied to this project as it aims to eliminate the hassle of being a manager and being nagged on by ridiculously fast and annoyingly patient agents.
@@ -22,10 +28,17 @@ work on together, as in the default way of doing software development and has be
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/pynezz/styr/main/install.sh | bash
-cd your-project        # new or existing
-styr init              # adds only what is missing, installs the commit guard
-styr                   # opens the dashboard
+cd your-project        # new, existing or completely empty
+styr                   # asks what your project is, then opens the dashboard
 ```
+
+Give it a name and a purpose. styr adds the files that are missing, installs the
+commit guard and makes a first commit. Then your own Claude Code or Codex writes
+the plan and the first tasks while you watch them show up. No agent? Pick
+"nobody" and you just get the files. Run it in your home folder and the project
+gets a folder of its own.
+
+Allergic to browsers? `styr init` does the file part and nothing else.
 
 ## What it reads and writes
 
@@ -66,6 +79,11 @@ secret scanner such as gitleaks in CI.
 `task`, `research`, `verify-docs`, `write-docs`, `security-audit` and a
 `coordinator` that proposes the next jobs. Each run gets its own git worktree and
 branch. You read the diff, then merge or discard.
+
+The one exception is the setup run that starts a project. It goes in by itself,
+but only if all it did was write `README.md`, `AGENTS.md`, `PLAN.md`,
+`CHANGELOG.md`, `SECURITY.md` or task files. If it touched anything else, it
+waits for you like the rest.
 
 - Runners: `claude` and `codex` if installed, plus your own in
   `~/.config/styr/runners.json`:
