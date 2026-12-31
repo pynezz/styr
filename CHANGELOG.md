@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- Agents can install what a job needs without installing it on your machine. Allow package downloads, and `node_modules` and friends go in a Podman volume that is gone when the run is over.
+- New projects tell every agent from the start that installs, builds and tests belong in Podman.
+
+### Changed
+
+- Shell commands from agents run in Podman containers. That needs Podman, and no longer bubblewrap and socat.
+- Codex runs without a network, also if your own Codex settings turn it on.
+- Dependencies that an agent leaves in its worktree are removed before you see the diff. The ones you have committed stay.
+
 ## [0.4.0] - 2026-12-31
 
 ### Added

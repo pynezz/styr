@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/pynezz/styr/internal/agent"
+	"github.com/pynezz/styr/internal/box"
 	"github.com/pynezz/styr/internal/gitx"
 	"github.com/pynezz/styr/internal/guard"
 	"github.com/pynezz/styr/internal/project"
@@ -49,8 +50,9 @@ const usage = `styr: project dashboard and commit guard for people and agents
   styr sbom [-o file]       CycloneDX 1.7 SBOM
   styr facts [-o file]      technical fact sheet
   styr audit [-vulns]       local security checks, -vulns also asks osv.dev
-  styr run <kind> [-runner claude] [-commands] <job>
-                            run an agent on an isolated branch
+  styr run <kind> [-runner claude] [-commands] [-network] <job>
+                            run an agent on an isolated branch. Its shell
+                            commands run in Podman, never on this machine
 
 Every command takes -C <dir> to work on another repository.
 `
@@ -87,6 +89,9 @@ func run(args []string) error {
 		return nil
 	case "init":
 		return initCmd(dir)
+	case "box":
+		// Started by agents. It must not run git: the folder is theirs.
+		return boxCmd(args)
 	}
 	repo, err := gitx.Open(dir)
 	if errors.Is(err, gitx.ErrNotRepo) {
@@ -118,6 +123,22 @@ func run(args []string) error {
 	}
 	fmt.Fprint(os.Stderr, usage)
 	return errSilent
+}
+
+func boxCmd(args []string) error {
+	fs := flag.NewFlagSet("box", flag.ContinueOnError)
+	network := fs.Bool("network", false, "let commands download things")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
+		return errors.New("styr starts this one itself, when an agent may run commands")
+	}
+	b, err := box.New(fs.Arg(0), fs.Arg(1), *network)
+	if err != nil {
+		return err
+	}
+	return b.Serve(os.Stdin, os.Stdout)
 }
 
 func self() string {
@@ -596,10 +617,11 @@ func runCmd(repo *gitx.Repo, store *guard.Store, args []string) error {
 	runner := fs.String("runner", "claude", "claude, codex or a name from runners.json")
 	model := fs.String("model", "", "model override")
 	task := fs.String("task", "", "task id to work on")
-	commands := fs.Bool("commands", false, "allow shell commands inside an OS sandbox")
+	commands := fs.Bool("commands", false, "allow shell commands, each in a Podman container")
+	network := fs.Bool("network", false, "same, and let them download dependencies")
 	budget := fs.Float64("budget", 0, "spend limit in USD (claude)")
 	_ = fs.Parse(args[1:])
-	o := agent.Options{Kind: kind, Runner: *runner, Model: *model, TaskID: *task, Commands: *commands, BudgetUSD: *budget, Prompt: strings.Join(fs.Args(), " ")}
+	o := agent.Options{Kind: kind, Runner: *runner, Model: *model, TaskID: *task, Commands: *commands, Network: *network, BudgetUSD: *budget, Prompt: strings.Join(fs.Args(), " ")}
 	if o.Prompt == "" && o.TaskID != "" {
 		o.Prompt = "Complete task " + o.TaskID + "."
 	}

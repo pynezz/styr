@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+
+	"github.com/pynezz/styr/internal/box"
 )
 
 // Kind is a type of job with its own instructions and permissions.
@@ -41,7 +43,7 @@ Do this, in this order. The person is watching the files appear, so write each o
 
 1. PLAN.md: the goal in a sentence or two, then 2 to 4 milestones as "## " headings, each with a short "- [ ] " checklist.
 2. The first 4 to 8 tasks, one file each, most important first. Make them small enough for one sitting. The first one must be possible to start right now.
-3. AGENTS.md: replace the placeholder text with what you know. Leave a build command out rather than guess it.
+3. AGENTS.md: replace the placeholder text with what you know. Leave a build command out rather than guess it. If the project needs a toolchain or packages, name the container image and the folder its dependencies go in. If it needs neither, drop the part about Podman.
 4. README.md: short and plain, what it is and who it is for.
 
 Where the purpose leaves something open, make a sensible choice and list it under "## Open questions" in PLAN.md. Do not ask and do not wait. Do not write code yet, and do not create other files. Files someone has already written stay as they are, except where they still hold placeholder text.
@@ -63,6 +65,9 @@ func KindByID(id string) (Kind, bool) {
 }
 
 const planSchema = `{"type":"object","required":["summary","jobs"],"properties":{"summary":{"type":"string"},"jobs":{"type":"array","maxItems":6,"items":{"type":"object","required":["title","kind","prompt","why","files"],"properties":{"title":{"type":"string"},"kind":{"enum":["task","research","verify-docs","write-docs","security-audit"]},"prompt":{"type":"string"},"why":{"type":"string"},"task_id":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}}}}}}`
+
+// claudeRun is what Claude Code calls the tool that runs commands.
+const claudeRun = "mcp__" + box.Server + "__" + box.Tool
 
 // Runner is an agent command line tool.
 type Runner struct {
@@ -104,8 +109,9 @@ func Runners(configDir string) []Runner {
 }
 
 // command builds the process for a run. The prompt is always sent on stdin so
-// it never shows up in the process list.
-func command(rn Runner, k Kind, o Options) (*exec.Cmd, error) {
+// it never shows up in the process list. boxed starts the server that runs
+// shell commands in containers, for jobs that may use them.
+func command(rn Runner, k Kind, o Options, boxed []string) (*exec.Cmd, error) {
 	switch rn.ID {
 	case "claude":
 		tools := []string{"Read", "Glob", "Grep"}
@@ -114,9 +120,6 @@ func command(rn Runner, k Kind, o Options) (*exec.Cmd, error) {
 		}
 		if k.Web {
 			tools = append(tools, "WebSearch", "WebFetch")
-		}
-		if o.Commands {
-			tools = append(tools, "Bash")
 		}
 		args := []string{"-p", "--output-format", "stream-json", "--verbose",
 			// Settings and hooks committed to the repository are not loaded.
@@ -128,18 +131,23 @@ func command(rn Runner, k Kind, o Options) (*exec.Cmd, error) {
 			case "Edit":
 				allow = append(allow, "Edit(./**)") // covers Write too
 			case "Write":
-			case "Read", "Glob", "Grep", "Bash":
-				// No rule on purpose. Reads are then limited to the worktree,
-				// and Bash runs only inside the sandbox configured below.
+			case "Read", "Glob", "Grep":
+				// No rule on purpose. Reads are then limited to the worktree.
 			default:
 				allow = append(allow, t)
 			}
 		}
+		if o.Commands {
+			// Bash stays off: it would run on this machine.
+			b, err := json.Marshal(map[string]any{"mcpServers": map[string]any{box.Server: map[string]any{"command": boxed[0], "args": boxed[1:]}}})
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, "--mcp-config", string(b))
+			allow = append(allow, claudeRun)
+		}
 		if len(allow) > 0 {
 			args = append(args, "--allowedTools", strings.Join(allow, ","))
-		}
-		if o.Commands {
-			args = append(args, "--settings", `{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"network":{"strictAllowlist":true}}}`)
 		}
 		if o.Model != "" {
 			args = append(args, "--model", o.Model)
@@ -156,7 +164,22 @@ func command(rn Runner, k Kind, o Options) (*exec.Cmd, error) {
 		if k.Edits || o.Commands {
 			sandbox = "workspace-write"
 		}
-		args := []string{"exec", "--json", "--sandbox", sandbox}
+		// Codex reads files with its own shell, so that one stays. Without a
+		// network it cannot install anything here.
+		args := []string{"exec", "--json", "--sandbox", sandbox, "-c", "sandbox_workspace_write.network_access=false"}
+		if o.Commands {
+			bin, err := json.Marshal(boxed[0]) // also a valid TOML string
+			if err != nil {
+				return nil, err
+			}
+			rest, err := json.Marshal(boxed[1:])
+			if err != nil {
+				return nil, err
+			}
+			server := "mcp_servers." + box.Server + "."
+			args = append(args, "-c", server+"command="+string(bin), "-c", server+"args="+string(rest), "-c", server+"required=true",
+				"-c", server+"tool_timeout_sec=900", "-c", server+"tools."+box.Tool+`.approval_mode="approve"`)
+		}
 		if o.Model != "" {
 			args = append(args, "--model", o.Model)
 		}

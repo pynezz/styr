@@ -72,7 +72,11 @@ func decode(runner string, line []byte, o *outcome) []Event {
 						break
 					}
 				}
-				ev = append(ev, Event{Type: "tool", Text: strings.TrimSpace(str(b["name"]) + " " + clip(detail, 200))})
+				name := str(b["name"])
+				if name == claudeRun {
+					name = "Run"
+				}
+				ev = append(ev, Event{Type: "tool", Text: strings.TrimSpace(name + " " + clip(detail, 200))})
 			}
 		}
 	case "result":
@@ -100,7 +104,9 @@ func decode(runner string, line []byte, o *outcome) []Event {
 			ev = append(ev, Event{Type: "text", Text: o.result})
 		case "command_execution":
 			ev = append(ev, Event{Type: "tool", Text: "Run " + clip(str(it["command"]), 200)})
-		case "file_change", "web_search", "mcp_tool_call":
+		case "mcp_tool_call":
+			ev = append(ev, Event{Type: "tool", Text: strings.TrimSpace("Run " + clip(str(obj(it["arguments"])["command"]), 200))})
+		case "file_change", "web_search":
 			ev = append(ev, Event{Type: "tool", Text: str(it["type"])})
 		}
 	case "turn.failed", "error":

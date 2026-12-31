@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pynezz/styr/internal/box"
 	"github.com/pynezz/styr/internal/gitx"
 	"github.com/pynezz/styr/internal/guard"
 	"github.com/pynezz/styr/internal/project"
@@ -33,7 +34,8 @@ type Options struct {
 	Prompt    string  `json:"prompt"`
 	TaskID    string  `json:"task_id,omitempty"`
 	Model     string  `json:"model,omitempty"`
-	Commands  bool    `json:"commands"` // allow shell commands, sandboxed
+	Commands  bool    `json:"commands"` // allow shell commands, in containers
+	Network   bool    `json:"network"`  // and let those download things
 	BudgetUSD float64 `json:"budget_usd,omitempty"`
 }
 
@@ -76,6 +78,7 @@ type Manager struct {
 	repo      *gitx.Repo
 	dir       string // <git common dir>/styr
 	configDir string
+	bin       string // this program, which agents start to run commands
 	Max       int
 
 	mu     sync.Mutex
@@ -95,7 +98,11 @@ func NewManager(r *gitx.Repo) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{repo: r, dir: filepath.Join(common, "styr"), configDir: guard.ConfigDir(), Max: 3,
+	bin, err := os.Executable()
+	if err != nil {
+		bin = "styr"
+	}
+	m := &Manager{repo: r, dir: filepath.Join(common, "styr"), configDir: guard.ConfigDir(), bin: bin, Max: 3,
 		runs: map[string]*Run{}, saved: map[string]time.Time{}, cancel: map[string]func(){}}
 	m.sync()
 	return m, nil
@@ -238,6 +245,15 @@ func (m *Manager) Prompt(k Kind, o Options, extra string) string {
 	var s strings.Builder
 	s.WriteString(k.brief)
 	s.WriteString("\n\nRead AGENTS.md first if it exists and follow it. Do not run git commands that commit, push or change branches: your changes are collected for review when you finish. Never copy secrets, credentials or personal data into files or your answer.\n")
+	s.WriteString("\nNever install dependencies, packages or toolchains on this machine: no node_modules, no virtualenvs, nothing global. What the project needs lives in Podman containers, with installed dependencies in a volume. When you write down how to install, build or test something, write it that way too, unless AGENTS.md says otherwise.\n")
+	switch {
+	case o.Commands && o.Network:
+		s.WriteString("\nRun commands with the " + box.Tool + " tool from the " + box.Server + " server. It starts a container for each one and can download dependencies.\n")
+	case o.Commands:
+		s.WriteString("\nRun commands with the " + box.Tool + " tool from the " + box.Server + " server. It starts a container for each one, without a network. If something has to be downloaded first, say so in your answer and do not work around it.\n")
+	case k.Edits && !k.apply:
+		s.WriteString("\nThis job came without a container to run things in. If something has to be installed, built or tested, say so in your answer.\n")
+	}
 	if extra != "" {
 		s.WriteString("\n" + extra)
 	}
@@ -267,6 +283,14 @@ func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 	}
 	if o.Kind != "coordinator" && o.Kind != "security-audit" && o.Kind != "verify-docs" && strings.TrimSpace(o.Prompt) == "" {
 		return Run{}, errors.New("describe the job")
+	}
+	// A custom runner brings its own way of running commands.
+	o.Commands = (o.Commands || o.Network) && len(rn.Command) == 0
+	o.Network = o.Network && o.Commands
+	if o.Commands {
+		if err := box.Ready(); err != nil {
+			return Run{}, err
+		}
 	}
 	if !m.repo.HasHead() {
 		return Run{}, errors.New("make a first commit before starting agents")
@@ -302,12 +326,17 @@ func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	cmd, err := command(*rn, k, o)
+	boxed := []string{m.bin, "box"}
+	if o.Network {
+		boxed = append(boxed, "-network")
+	}
+	cmd, err := command(*rn, k, o, append(boxed, id, wt))
 	if err == nil && old != nil {
 		var clashes string
 		clashes, err = m.carry(run, old)
 		extra = clashes + "\n" + extra
 	}
+	kept := box.Installed(wt) // some projects commit their dependencies
 	if err == nil {
 		err = os.MkdirAll(m.runDir(id), 0o700)
 	}
@@ -338,11 +367,11 @@ func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 	m.runs[id] = run
 	m.persist(run)
 	m.wg.Add(1)
-	go m.follow(run, old, k, cmd, out, log, link, &stopped)
+	go m.follow(run, old, k, cmd, out, log, link, kept, &stopped)
 	return *run, nil
 }
 
-func (m *Manager) follow(run, old *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser, log *os.File, link []byte, stopped *bool) {
+func (m *Manager) follow(run, old *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser, log *os.File, link []byte, kept map[string]bool, stopped *bool) {
 	defer m.wg.Done()
 	defer log.Close()
 	res := outcome{}
@@ -368,13 +397,23 @@ func (m *Manager) follow(run, old *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser
 		}
 	}
 	werr := cmd.Wait()
+	var berr error
+	if run.Commands {
+		berr = box.Clean(run.ID)
+	}
 
 	m.mu.Lock()
 	wasStopped := *stopped
 	m.mu.Unlock()
 
 	status, note := Done, ""
-	changed, cerr := m.collect(run, k, link)
+	changed, cerr := false, error(nil)
+	if berr != nil {
+		// A container that is still there could change files under git's feet.
+		cerr = fmt.Errorf("could not remove the run's containers, so its changes were not collected: %w", berr)
+	} else {
+		changed, cerr = m.collect(run, k, link, kept)
+	}
 	switch {
 	case wasStopped:
 		status, note = Stopped, "stopped by you"
@@ -456,13 +495,17 @@ var errBlocked = errors.New("the guard found private terms in the changes, nothi
 func (m *Manager) tree(run *Run) *gitx.Repo { return &gitx.Repo{Dir: m.worktree(run.ID)} }
 
 // collect commits whatever the agent changed onto its branch.
-func (m *Manager) collect(run *Run, k Kind, link []byte) (bool, error) {
+func (m *Manager) collect(run *Run, k Kind, link []byte, kept map[string]bool) (bool, error) {
 	wt := m.tree(run)
 	// An agent that rewrote the worktree's .git file could point git at a
 	// config it controls, which git would then execute. Refuse to go on.
 	now, err := os.ReadFile(filepath.Join(wt.Dir, ".git"))
 	if err != nil || !bytes.Equal(now, link) {
 		return false, errors.New("the worktree's .git file was changed during the run; inspect it by hand, styr will not run git there")
+	}
+	// Whatever an agent installed here anyway does not stay, or get committed.
+	if _, err := box.Sweep(wt.Dir, kept); err != nil {
+		return false, err
 	}
 	head, err := wt.Line("rev-parse", "HEAD")
 	if err != nil {
@@ -591,6 +634,10 @@ func (m *Manager) Discard(id string) error {
 	}
 	if r.Status == Running {
 		return errors.New("stop the run first")
+	}
+	if r.Commands {
+		// Normally gone already, unless styr was killed during the run.
+		_ = box.Clean(id)
 	}
 	m.remove(r)
 	delete(m.runs, id)

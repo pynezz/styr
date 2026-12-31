@@ -12,6 +12,15 @@ What this project does and where the important code lives.
 # exact commands to build, lint and test
 ```
 
+Nothing gets installed on the host: no `node_modules`, no virtualenvs, no global
+packages. Installs, builds and tests run in Podman, and dependencies go in a
+volume. For a Node project that looks like this:
+
+```sh
+podman run --rm -v "$PWD":/work:Z -v "$(basename "$PWD")-deps":/work/node_modules \
+  -w /work docker.io/library/node:24 npm ci
+```
+
 ## Conventions
 
 - Keep changes small and focused.

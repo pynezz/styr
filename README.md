@@ -100,11 +100,39 @@ waits for you like the rest.
   `{"local": {"name": "My agent", "command": ["my-agent", "--stdin"]}}`
   (the prompt arrives on stdin).
 - With Claude Code, repository settings and hooks are not loaded, file access is
-  limited to the worktree, and shell commands are off unless you allow them, in
-  which case they need Claude Code's OS sandbox (bubblewrap and socat on Linux).
-- With Codex, styr sets `--sandbox read-only` or `workspace-write`.
+  limited to the worktree, and shell commands are off unless you allow them.
+- With Codex, styr sets `--sandbox read-only` or `workspace-write` and keeps the
+  network off, also if your own Codex settings turn it on.
 - A custom runner gets **no** sandbox from styr. Run it in a container if you do
   not trust it.
+
+### Your machine is not a node_modules folder
+
+Agents love installing things. They can do that somewhere else. When you allow
+shell commands, every one of them runs in a throwaway
+[Podman](https://podman.io) container (so that's one thing you need to have
+installed, but only for this). `node_modules`, `.venv` and Composer's `vendor`
+go in volumes, and those are gone when the run is over. If something ends up in
+the worktree anyway, styr throws it out before you see the diff. Dependencies
+you committed yourself are left alone.
+
+New projects get this written into `AGENTS.md` from the start, so the agents you
+run without styr know about it too. They are only told, though. styr can't stop
+what it didn't start.
+
+You pick how much a job gets:
+
+| In the dashboard | `styr run` | |
+|---|---|---|
+| No shell commands | | reads and edits files, that's it |
+| Commands in Podman, no network | `-commands` | fine for projects without dependencies |
+| Commands in Podman, may download packages | `-network` | can install things |
+
+The container sees the run's own copy of the project and nothing else of yours.
+With the network on it can talk to anyone though, so a nasty package could send
+your code somewhere. Images come from the big public registries, not from your
+own machine. It can't install system packages or build a `Containerfile`, so
+pick an image that has what you need.
 
 ## Supply chain
 

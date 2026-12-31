@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 let state = null;
 let stateText = "";
 // Form drafts and selections survive re-renders.
-const ui = { skipped: !!sessionStorage.getItem("styr-skipped"), start: null, note: "", more: false, doc: null, run: null, launch: { kind: "task", runner: "claude", prompt: "", task_id: "", model: "", commands: false, budget: "" }, findMode: "staged" };
+const ui = { skipped: !!sessionStorage.getItem("styr-skipped"), start: null, note: "", more: false, doc: null, run: null, launch: { kind: "task", runner: "claude", prompt: "", task_id: "", model: "", commands: "", budget: "" }, findMode: "staged" };
 
 async function api(path, method = "GET", body) {
   const res = await fetch(path, { method, headers: method === "GET" ? {} : { "X-Styr": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -322,7 +322,7 @@ function launcher() {
   const bind = (key, prop = "value") => (e) => { l[key] = e.target[prop]; };
   const about = h("p", { class: "muted small" }, kind.about);
   return h("form", { class: "form", onsubmit: act(async () => {
-    const run = await api("/api/runs", "POST", { kind: l.kind, runner: l.runner, prompt: l.prompt, task_id: l.kind === "task" ? l.task_id : "", model: l.model, commands: l.commands, budget_usd: Number(l.budget) || 0 });
+    const run = await api("/api/runs", "POST", { kind: l.kind, runner: l.runner, prompt: l.prompt, task_id: l.kind === "task" ? l.task_id : "", model: l.model, commands: !!l.commands, network: l.commands === "network", budget_usd: Number(l.budget) || 0 });
     Object.assign(l, { prompt: "", task_id: "" });
     ui.run = run.id;
     location.hash = "#agents/" + run.id;
@@ -334,7 +334,8 @@ function launcher() {
     about,
     h("textarea", { rows: 4, placeholder: "Describe the job", "aria-label": "Job", value: l.prompt, oninput: bind("prompt") }),
     h("div", { class: "line", style: "align-items:center" },
-      h("label", { class: "check" }, h("input", { type: "checkbox", checked: l.commands, onchange: bind("commands", "checked") }), "Allow shell commands (OS sandbox, no network)"),
+      h("select", { "aria-label": "Shell commands", title: "Commands run in Podman containers. Nothing gets installed on this machine.", value: l.commands, onchange: bind("commands") },
+        h("option", { value: "" }, "No shell commands"), h("option", { value: "box" }, "Commands in Podman, no network"), h("option", { value: "network" }, "Commands in Podman, may download packages")),
       h("input", { placeholder: "Model (optional)", "aria-label": "Model", value: l.model, oninput: bind("model") }),
       h("input", { placeholder: "Budget USD", "aria-label": "Budget in USD", type: "number", min: "0", step: "0.5", value: l.budget, oninput: bind("budget"), style: "width:130px" }),
       h("button", { class: "primary" }, "Start agent")));
