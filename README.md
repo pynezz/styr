@@ -1,7 +1,10 @@
 # styr
 
+> [sty:r]; Norwegian meaning steering, order, and control. Also often a word that means a hassle, more than just a minor inconvenience
+> The latter meaning is applied to this project as it aims to eliminate the hassle of being a manager and being nagged on by ridiculously fast and annoyingly patient agents.
+
 A local dashboard and commit guard for projects that people and coding agents
-work on together. One static binary, no database, no dependencies beyond git.
+work on together, as in the default way of doing software development and has been for at least 6 months (and that's rather generous). It's a single static binary, no database, no dependencies beyond git *(as in what are you really doing using this software and then realize you need to install git first)*.
 
 ## Start
 
