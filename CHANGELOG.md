@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Added
 
 - Edit a task in the dashboard: title, text, checklist, priority, labels and what it waits for. New tasks get the same fields.

@@ -29,7 +29,7 @@ import (
 	"github.com/pynezz/styr/internal/supply"
 )
 
-var version = "0.2.1"
+var version = "0.3.0"
 
 const usage = `styr: project dashboard and commit guard for people and agents
 
