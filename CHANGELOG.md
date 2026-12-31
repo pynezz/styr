@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Added
 
 - See trouble before you press Merge: a finished run says if it clashes with your branch or with another run, and in which files. Needs git 2.38 or newer.
