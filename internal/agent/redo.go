@@ -9,11 +9,16 @@ import (
 
 	"github.com/pynezz/styr/internal/gitx"
 	"github.com/pynezz/styr/internal/guard"
-	"github.com/pynezz/styr/internal/project"
 )
 
 // redoBrief is used instead of the brief of the job itself.
-const redoBrief = `The job below is already done, but the project moved on in the meantime. The finished work has now been put on top of the current version, and most of it fits. Some of it clashes. Your job is to sort out those clashes, not to do the work again.
+const redoBrief = `The job below is already done, but the project moved on in the meantime. The finished work has now been put on top of the current version, and most of it fits. Your job is to sort out the part that does not, described below, and not to do the work again.
+
+When that is settled, read through the rest of the work: it was put in place without anybody checking that it still agrees with the current code, such as renamed functions and changed arguments. Fix what no longer fits and leave everything else alone. CHANGELOG.md is taken care of.
+
+Finish with a few sentences on what was wrong and how you settled it.`
+
+const clashGuide = `## What clashes
 
 A clash inside a file looks like this:
 
@@ -25,11 +30,18 @@ how it was before either side changed it
 what the job made of it
 >>>>>>> (a branch)
 
-Compare each side with the middle to see what it was trying to do, and write the version that does both. Do not just pick a side. If both cannot be had, keep the project as it is now and say so in your answer. Where one side deleted a file the other one changed, decide whether the file is still needed.
+Compare each side with the middle to see what it was trying to do, and write the version that does both. Do not just pick a side. If both cannot be had, keep the project as it is now and say so in your answer. Where one side deleted a file the other one changed, decide whether the file is still needed. Remove every marker.
 
-Remove every marker. Then read through the rest of the work: it was put in place without anybody checking that it still agrees with the current code, such as renamed functions and changed arguments. Fix what no longer fits and leave everything else alone. CHANGELOG.md is taken care of.
+`
 
-Finish with a few sentences on how you settled each clash.`
+const failGuide = `## What fails
+
+The tests did not pass with this work on top of the project. Find the cause and fix that. Do not remove, skip or loosen a test to get it through, unless the job itself changed what the test should expect. If you did, say so.
+
+`
+
+// fails reports whether the last word on a run is that its tests do not pass.
+func (r *Run) fails() bool { return r.Tested != nil && r.Tested.Ended > 0 && !r.Tested.OK }
 
 // Redo starts a new run that puts the work of an earlier one on top of the
 // current version. The earlier one stays as it is until the new one is merged.
@@ -42,7 +54,7 @@ func (m *Manager) Redo(id, extra string) (Run, error) {
 		return Run{}, errors.New("only a run waiting for review can be redone")
 	}
 	for _, r := range m.List() {
-		if r.Redoes == id && (r.Status == Running || r.Status == Review) {
+		if r.Redoes == id && (r.Status == Running || r.Status == Review || r.Status == Testing) {
 			return Run{}, errors.New("somebody is on it already, see run " + r.ID)
 		}
 	}
@@ -66,18 +78,9 @@ func (m *Manager) carry(run, old *Run) (string, error) {
 		return "", err
 	}
 	wt := m.tree(run)
-	base, err := wt.Line("merge-base", "HEAD", old.Branch)
+	out, name, err := m.overlay(wt, run.Base, old.Branch)
 	if err != nil {
 		return "", err
-	}
-	out, merr := wt.Bytes("-c", "core.hooksPath="+os.DevNull, "-c", "merge.conflictStyle=diff3", "-c", "rerere.enabled=false", "merge", "--squash", old.Branch)
-	name, entries := m.logged(base, old.Branch)
-	if name != "" {
-		if ours, mode, ok := m.file(run.Base, name); ok {
-			if err := put(wt, name, mode, project.AddEntries(ours, entries)); err != nil {
-				return "", err
-			}
-		}
 	}
 	z, err := wt.Z("ls-files", "-u", "-z")
 	if err != nil {
@@ -88,10 +91,7 @@ func (m *Manager) carry(run, old *Run) (string, error) {
 		meta, path, _ := strings.Cut(e, "\t")
 		sides[path] += meta[len(meta)-1:]
 	}
-	if len(sides) == 0 {
-		if merr != nil && name == "" {
-			return "", merr // git did not get as far as merging
-		}
+	if len(sides) == 0 && !old.fails() {
 		return "", errors.New("it fits as it is, so just merge it")
 	}
 	for path, s := range sides {
@@ -104,11 +104,20 @@ func (m *Manager) carry(run, old *Run) (string, error) {
 	}
 	slices.Sort(run.clashes)
 	var s strings.Builder
-	s.WriteString("## What clashes\n\n")
-	for _, l := range strings.Split(string(out), "\n") {
+	if len(sides) > 0 {
+		s.WriteString(clashGuide)
+	}
+	for _, l := range strings.Split(out, "\n") {
 		if strings.HasPrefix(l, "CONFLICT") && (name == "" || !strings.HasSuffix(l, " "+name)) {
 			s.WriteString("- " + l + "\n")
 		}
+	}
+	if t := old.Tested; old.fails() {
+		text := t.Text
+		if over := len(text) - 12_000; over > 0 {
+			text = "…" + strings.ToValidUTF8(text[over:], "")
+		}
+		fmt.Fprintf(&s, "\n%sThis is what was run, in a container from %s:\n\n%s\n\nAnd this is how it ended:\n\n````\n%s\n````\n", failGuide, t.Image, t.Command, text)
 	}
 	return store.Redact(s.String()), nil
 }

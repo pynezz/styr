@@ -57,7 +57,9 @@ func Ready() error {
 	if _, err := exec.LookPath("podman"); err != nil {
 		return errors.New("agents run commands in Podman containers, and Podman is not installed. Get it from https://podman.io, or start the job without shell commands")
 	}
-	if _, err := podman(15*time.Second, "info", "--format", "{{.Host.Arch}}"); err != nil {
+	// Says the same as podman info when something is wrong, but info also adds
+	// up every image, which takes seconds.
+	if _, err := podman(15*time.Second, "ps", "-q", "-n", "1"); err != nil {
 		return fmt.Errorf("Podman is installed but not working: %w", err)
 	}
 	return nil
@@ -117,6 +119,10 @@ func image(s string) (string, error) {
 	}
 	return "docker.io/" + s, nil
 }
+
+// IsImage reports whether s names an image. Unlike image it lets a person pick
+// any registry, and images they built themselves.
+func IsImage(s string) bool { return imageRe.MatchString(s) && !strings.Contains(s, "//") }
 
 // Folders package managers fill, and the file that says one will turn up.
 var (
@@ -243,6 +249,32 @@ func (b *Box) Run(ctx context.Context, img, command string) (text string, failed
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	text, err = b.exec(ctx, img, command)
+	note := func(s string) { text += "\n\n[" + s + "]" }
+	swept, serr := Sweep(b.dir, b.kept)
+	if len(swept) > 0 {
+		note("styr deleted " + strings.Join(swept, ", ") + ", because dependencies do not go in the project folder. They get a volume when there is a manifest next to them before the command starts, such as package.json or pyproject.toml. Make sure there is one, then run the install again")
+	}
+	if serr != nil {
+		note("could not clear dependencies out of the project folder: " + serr.Error())
+	}
+	return text, err != nil || len(swept) > 0 || serr != nil
+}
+
+// Test runs a command that a person chose, in an image they chose. The folder
+// is thrown away afterwards, so whatever ends up in it does not matter.
+func (b *Box) Test(ctx context.Context, img, command string) (text string, ok bool) {
+	if !IsImage(img) {
+		return fmt.Sprintf("%q is not an image name", img), false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	text, err := b.exec(ctx, img, command)
+	return text, err == nil
+}
+
+// exec runs one command in a fresh container. Call it with mu held.
+func (b *Box) exec(ctx context.Context, img, command string) (text string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	var out tail
@@ -265,14 +297,7 @@ func (b *Box) Run(ctx context.Context, img, command string) (text string, failed
 	case text == "":
 		text = "[done, no output]"
 	}
-	swept, serr := Sweep(b.dir, b.kept)
-	if len(swept) > 0 {
-		note("styr deleted " + strings.Join(swept, ", ") + ", because dependencies do not go in the project folder. They get a volume when there is a manifest next to them before the command starts, such as package.json or pyproject.toml. Make sure there is one, then run the install again")
-	}
-	if serr != nil {
-		note("could not clear dependencies out of the project folder: " + serr.Error())
-	}
-	return text, err != nil || len(swept) > 0 || serr != nil
+	return text, err
 }
 
 // tail keeps the start and the end of a long output.

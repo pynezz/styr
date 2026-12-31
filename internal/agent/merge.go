@@ -41,26 +41,44 @@ func (m *Manager) logged(base, branch string) (name string, entries []project.En
 	return "", nil
 }
 
-func (m *Manager) merge(run *Run) error {
+// mergeable checks what git would not: staged work and private terms.
+func (m *Manager) mergeable(run *Run) (*guard.Store, error) {
 	// Unstaged work elsewhere is fine: git refuses on its own if the merge
 	// would overwrite any of it.
 	staged, err := m.repo.Line("diff", "--cached", "--name-only")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if staged != "" {
-		return errors.New("commit or unstage your staged changes before merging")
+		return nil, errors.New("commit or unstage your staged changes before merging")
 	}
 	store, err := guard.Open(m.repo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	found, err := store.Range("HEAD.." + run.Branch)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(found) > 0 {
-		return fmt.Errorf("the branch %s contains private terms (%s at %s:%d), so it cannot be merged", run.Branch, found[0].Label, found[0].Path, found[0].Line)
+		return nil, fmt.Errorf("the branch %s contains private terms (%s at %s:%d), so it cannot be merged", run.Branch, found[0].Label, found[0].Path, found[0].Line)
+	}
+	return store, nil
+}
+
+// merge brings a run into the current branch. If head is given, that is the
+// only commit it may be merged into.
+func (m *Manager) merge(run *Run, head string) error {
+	m.mergeMu.Lock()
+	defer m.mergeMu.Unlock()
+	store, err := m.mergeable(run)
+	if err != nil {
+		return err
+	}
+	if head != "" {
+		if now, err := m.repo.Line("rev-parse", "HEAD"); err != nil || now != head {
+			return errors.New("the tests passed, but your branch moved on in the meantime, so press merge once more")
+		}
 	}
 	base, err := m.repo.Line("merge-base", "HEAD", run.Branch)
 	if err != nil {

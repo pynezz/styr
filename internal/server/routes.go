@@ -133,6 +133,13 @@ func (s *Server) agentRoutes(get, write func(string, handler)) {
 		}
 		return s.Agents.Start(o, s.Store.Redact(extra))
 	})
+	write("PUT /api/tests", func(r *http.Request) (any, error) {
+		in, err := body[agent.Recipe](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.Agents.SetRecipe(in)
+	})
 	get("/api/runs/{id}", func(r *http.Request) (any, error) {
 		run, err := s.Agents.Get(r.PathValue("id"))
 		if err != nil {
@@ -152,6 +159,8 @@ func (s *Server) agentRoutes(get, write func(string, handler)) {
 			return nil, s.Agents.Stop(id)
 		case "merge":
 			return nil, s.Agents.Merge(id)
+		case "merge-untested":
+			return nil, s.Agents.MergeUntested(id)
 		case "discard":
 			return nil, s.Agents.Discard(id)
 		case "redo":

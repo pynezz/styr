@@ -198,6 +198,8 @@ type State struct {
 	Waiting   bool              `json:"waiting"`   // there is no repository yet
 	Subfolder bool              `json:"subfolder"` // the project gets its own folder in Path
 	Code      bool              `json:"code"`
+	Tests     *agent.Recipe     `json:"tests"`     // what has to pass before a merge
+	Suggested agent.Recipe      `json:"suggested"` // what that could be
 }
 
 func (s *Server) state() (State, error) {
@@ -219,6 +221,10 @@ func (s *Server) state() (State, error) {
 	}
 	st.Docs = project.Docs(r, files)
 	st.Code = project.HasCode(files)
+	if st.Tests, err = s.Agents.Recipe(); err != nil {
+		return st, err
+	}
+	st.Suggested = agent.Suggest(r, files)
 	st.Changelog, st.Releases = project.Changelog(r)
 	if st.Commits, err = project.Commits(r, 100); err != nil {
 		return st, err

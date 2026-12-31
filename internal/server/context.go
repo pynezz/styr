@@ -53,19 +53,23 @@ func Context(r *gitx.Repo, m *agent.Manager, o agent.Options) (string, error) {
 	return s.String(), nil
 }
 
+func active(r agent.Run) bool {
+	return r.Status == agent.Running || r.Status == agent.Review || r.Status == agent.Testing
+}
+
 // underWay lists the runs that are not merged yet, so that nobody plans the
 // same work twice or sends two agents into the same file.
 func underWay(s *strings.Builder, m *agent.Manager) {
 	runs, redone := m.List(), map[string]bool{}
 	for _, r := range runs {
-		if r.Status == agent.Running || r.Status == agent.Review {
+		if active(r) {
 			redone[r.Redoes] = true
 		}
 	}
 	title := "\n## Work already under way\n\n"
 	for _, r := range runs {
 		k, _ := agent.KindByID(r.Kind)
-		if !k.Edits || redone[r.ID] || (r.Status != agent.Running && r.Status != agent.Review) {
+		if !k.Edits || redone[r.ID] || !active(r) {
 			continue
 		}
 		job, _, _ := strings.Cut(r.Prompt, "\n")

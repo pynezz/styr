@@ -106,6 +106,19 @@ waits for you like the rest.
 - A custom runner gets **no** sandbox from styr. Run it in a container if you do
   not trust it.
 
+### Tests before anything goes in
+
+Two changes can fit together line by line and still break each other. Press
+**Test before merging** on the Agents page and say how your project is tested
+(styr has a guess ready). From then on, merging a run puts it together with your
+branch in a separate copy, runs the tests there in a Podman container, and only
+lets it in if they pass. If they don't, you see why, and you can have an agent
+fix it or merge it anyway. It's your project.
+
+How to test is stored in `.git/styr/tests.json`, so no branch and no agent can
+change it. Every test starts from scratch, without anything left from the last
+one, so let it install what it needs. Ten minutes is the limit.
+
 ### Your machine is not a node_modules folder
 
 Agents love installing things. They can do that somewhere else. When you allow

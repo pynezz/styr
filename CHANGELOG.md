@@ -6,12 +6,17 @@
 
 - Agents can install what a job needs without installing it on your machine. Allow package downloads, and `node_modules` and friends go in a Podman volume that is gone when the run is over.
 - New projects tell every agent from the start that installs, builds and tests belong in Podman.
+- Test before merging: give styr an image and a command, and a run only goes in if they pass with your branch and the run put together. If they don't, an agent can have a go at fixing it. Needs Podman.
 
 ### Changed
 
 - Shell commands from agents run in Podman containers. That needs Podman, and no longer bubblewrap and socat.
 - Codex runs without a network, also if your own Codex settings turn it on.
 - Dependencies that an agent leaves in its worktree are removed before you see the diff. The ones you have committed stay.
+
+### Fixed
+
+- The page of a run no longer says "null" above the log for no reason.
 
 ## [0.4.0] - 2026-12-31
 

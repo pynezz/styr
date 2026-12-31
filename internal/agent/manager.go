@@ -49,6 +49,7 @@ const (
 	Stopped = "stopped"
 	Merged  = "merged"
 
+	Testing  = "testing"  // on its way in, if the tests pass
 	Replaced = "replaced" // somebody merged a redo of it
 )
 
@@ -69,6 +70,8 @@ type Run struct {
 
 	Redoes string `json:"redoes,omitempty"` // the run this one puts on top of the current version
 
+	Tested *TestResult `json:"tested,omitempty"` // unfinished while Ended is 0
+
 	Conflicts []Conflict `json:"conflicts,omitempty"` // see Check, never saved
 	clashes   []string   // files a redo has to sort out
 }
@@ -86,6 +89,8 @@ type Manager struct {
 	saved  map[string]time.Time // when each run.json was last written
 	cancel map[string]func()    // runs this process follows
 	wg     sync.WaitGroup
+
+	mergeMu sync.Mutex // one merge at a time
 
 	tryMu sync.Mutex
 	tried map[string]verdict // merges tried out, by the two commits
@@ -123,7 +128,7 @@ func (m *Manager) sync() {
 		if _, mine := m.cancel[id]; mine {
 			continue
 		}
-		if r := m.runs[id]; r != nil && r.Status != Running && m.saved[id].Equal(st.ModTime()) {
+		if r := m.runs[id]; r != nil && r.Status != Running && r.Status != Testing && m.saved[id].Equal(st.ModTime()) {
 			continue
 		}
 		b, err := os.ReadFile(n)
@@ -136,6 +141,9 @@ func (m *Manager) sync() {
 		}
 		if run.Status == Running && (run.PID == os.Getpid() || !alive(run.PID)) {
 			run.Status, run.Note = Stopped, "styr stopped while this run was active"
+		}
+		if run.Status == Testing && (run.PID == os.Getpid() || !alive(run.PID)) {
+			run.Status, run.Note = Review, "styr stopped before the tests were done"
 		}
 		m.runs[id], m.saved[id] = &run, st.ModTime()
 	}
@@ -311,7 +319,13 @@ func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.cancel) >= m.Max {
+	active := 0
+	for id := range m.cancel {
+		if m.runs[id].Status == Running {
+			active++
+		}
+	}
+	if active >= m.Max {
 		return Run{}, fmt.Errorf("%d runs are already active", m.Max)
 	}
 	wt := m.worktree(id)
@@ -442,7 +456,7 @@ func (m *Manager) follow(run, old *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser
 	if status == Review && k.apply {
 		if ok, err := m.paperwork(run); err != nil || !ok {
 			note = "it changed more than the project files, so have a look first"
-		} else if err := m.merge(run); err != nil {
+		} else if err := m.merge(run, ""); err != nil {
 			note = err.Error()
 		} else {
 			status = Merged
@@ -554,7 +568,7 @@ func (m *Manager) Stop(id string) error {
 	c, ok := m.cancel[id]
 	if !ok {
 		m.sync()
-		if r := m.runs[id]; r != nil && r.Status == Running {
+		if r := m.runs[id]; r != nil && (r.Status == Running || r.Status == Testing) {
 			return errors.New("another styr is running that one, stop it there")
 		}
 		return errors.New("that run is not active")
@@ -588,29 +602,38 @@ func (m *Manager) Diff(id string) (string, error) {
 	return store.Redact(clip(string(b), 400_000)), nil
 }
 
-// Merge brings a reviewed run into the current branch.
+// Merge brings a reviewed run into the current branch. If there are tests, it
+// only starts those, and the run goes in by itself once they pass.
 func (m *Manager) Merge(id string) error {
-	run, err := m.Get(id)
+	recipe, err := m.Recipe()
 	if err != nil {
 		return err
 	}
-	if run.Status != Review {
-		return errors.New("only a run waiting for review can be merged")
+	if recipe == nil {
+		return m.MergeUntested(id)
 	}
-	if err := m.merge(&run); err != nil {
+	run, err := m.reviewed(id)
+	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	r, ok := m.runs[id]
-	if !ok {
-		return nil // merged, and another styr has tidied it away already
+	return m.test(run, *recipe)
+}
+
+// MergeUntested brings a reviewed run into the current branch right away.
+func (m *Manager) MergeUntested(id string) error {
+	run, err := m.reviewed(id)
+	if err != nil {
+		return err
 	}
-	r.Status = Merged
-	m.remove(r)
-	m.persist(r)
-	m.replace(r)
-	return nil
+	return m.land(&run, "")
+}
+
+func (m *Manager) reviewed(id string) (Run, error) {
+	run, err := m.Get(id)
+	if err == nil && run.Status != Review {
+		err = errors.New("only a run waiting for review can be merged")
+	}
+	return run, err
 }
 
 // Files gives access to what an active run has written so far. Only read files
@@ -632,10 +655,10 @@ func (m *Manager) Discard(id string) error {
 	if !ok {
 		return errors.New("no such run")
 	}
-	if r.Status == Running {
+	if r.Status == Running || r.Status == Testing {
 		return errors.New("stop the run first")
 	}
-	if r.Commands {
+	if r.Commands || r.Tested != nil {
 		// Normally gone already, unless styr was killed during the run.
 		_ = box.Clean(id)
 	}
@@ -645,6 +668,7 @@ func (m *Manager) Discard(id string) error {
 }
 
 func (m *Manager) remove(r *Run) {
+	m.removeTestTree(r.ID)
 	_, _ = m.repo.Bytes("worktree", "remove", "--force", m.worktree(r.ID))
 	_ = os.RemoveAll(m.worktree(r.ID))
 	_, _ = m.repo.Bytes("worktree", "prune")
