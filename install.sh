@@ -168,6 +168,6 @@ chmod 755 "$tmp/styr"
 mv "$tmp/styr" "$bindir/styr"
 
 echo "Installed $bindir/styr"
-echo "A free and standalone plug-n-play project management software.
+echo "A free and standalone plug-n-play project management software."
 path_hint
 echo "Next, in any folder:  styr"
