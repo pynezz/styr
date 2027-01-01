@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2027-01-01
+
 ### Changed
 
 - Codex jobs no longer use your own Codex settings, servers and connected apps. Pick a model in the form if you do not want Codex's default.
