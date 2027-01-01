@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,6 +140,9 @@ func TestAnAgentFixesWhatFails(t *testing.T) {
 	if fix.Status != agent.Review {
 		t.Fatalf("%+v", fix)
 	}
+	if first, _ := s.Agents.Get(id); first.Level != agent.Normal || fix.Level != agent.Heavy {
+		t.Fatalf("it was too much at %s, and tried again at %s", first.Level, fix.Level)
+	}
 	prompt := read(t, filepath.Join(os.Getenv("STYR_CONFIG_DIR"), "prompt"))
 	if !strings.Contains(prompt, "limit is 7") || !strings.Contains(prompt, "Do not remove, skip or loosen a test") || strings.Contains(prompt, "## What clashes") {
 		t.Fatal(prompt)
@@ -150,6 +154,13 @@ func TestAnAgentFixesWhatFails(t *testing.T) {
 	}
 	if old, _ := s.Agents.Get(id); old.Status != agent.Replaced || git("branch", "--list", "styr/*") != "" {
 		t.Fatalf("%+v", old)
+	}
+	thrown := runJobs(t, s, h, "set the value")[0]
+	press(t, h, "/api/runs/"+thrown+"/discard")
+	press(t, h, "/api/runs/"+id+"/discard") // tidying up afterwards changes nothing
+	want := []agent.Tally{{Runner: "fake", Level: agent.Normal, Failed: 1, Discarded: 1}, {Runner: "fake", Level: agent.Heavy, Merged: 1}}
+	if got := s.Agents.Scores(); !slices.Equal(got, want) {
+		t.Fatalf("%+v", got)
 	}
 }
 

@@ -211,6 +211,9 @@ func (m *Manager) finishTest(ctx context.Context, cancel func(), run Run, b *box
 	delete(m.cancel, run.ID)
 	r.Status, r.Note = Review, note
 	m.persist(r)
+	if r.fails() {
+		m.keepScore(r, wentWrong)
+	}
 }
 
 // land merges a run and tidies up after it. If head is given, the branch must
@@ -229,6 +232,7 @@ func (m *Manager) land(run *Run, head string) error {
 	r.Status, r.Note = Merged, ""
 	m.remove(r)
 	m.persist(r)
+	m.keepScore(r, wentIn)
 	m.replace(r)
 	return nil
 }

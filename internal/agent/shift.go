@@ -311,7 +311,7 @@ func (m *Manager) manage(s *Shift, c *crew, about func(Options) (string, error),
 			c.queue = c.queue[1:]
 			continue
 		}
-		o := Options{Kind: j.Kind, Runner: s.Runner, Model: s.Model, Commands: s.Commands, Network: s.Network, TaskID: j.TaskID, Prompt: strings.TrimSpace(j.Title) + "\n\n" + j.Prompt}
+		o := Options{Kind: j.Kind, Runner: s.Runner, Model: s.Model, Level: known(j.Level), Commands: s.Commands, Network: s.Network, TaskID: j.TaskID, Prompt: strings.TrimSpace(j.Title) + "\n\n" + j.Prompt}
 		extra, err := about(o)
 		if err != nil { // the coordinator made up a task
 			o.TaskID, extra = "", ""

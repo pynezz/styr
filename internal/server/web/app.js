@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 let state = null;
 let stateText = "";
 // Form drafts and selections survive re-renders.
-const ui = { skipped: !!sessionStorage.getItem("styr-skipped"), start: null, answers: {}, idea: "", note: "", usage: [], share: 50, more: false, doc: null, run: null, launch: { kind: "task", runner: "", prompt: "", task_id: "", model: "", commands: "", budget: "" }, findMode: "staged" };
+const ui = { skipped: !!sessionStorage.getItem("styr-skipped"), start: null, answers: {}, idea: "", note: "", usage: [], share: 50, more: false, doc: null, run: null, launch: { kind: "task", runner: "", prompt: "", task_id: "", model: "", commands: "", level: "", budget: "" }, findMode: "staged" };
 
 async function api(path, method = "GET", body) {
   const res = await fetch(path, { method, headers: method === "GET" ? {} : { "X-Styr": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -62,6 +62,8 @@ const means = () => ({ runner: runner(), model: ui.launch.model, commands: !!ui.
 const agentPick = () => h("select", { "aria-label": "Agent", value: runner(), onchange: (e) => { ui.launch.runner = e.target.value; } }, ...state.runners.map((r) => h("option", { value: r.id, disabled: !r.available }, r.name + (r.available ? "" : " (not installed)"))));
 const commandsPick = () => h("select", { "aria-label": "Shell commands", title: "Commands run in Podman containers. Nothing gets installed on this machine.", value: ui.launch.commands, onchange: (e) => { ui.launch.commands = e.target.value; } },
   h("option", { value: "" }, "No shell commands"), h("option", { value: "box" }, "Commands in Podman, no network"), h("option", { value: "network" }, "Commands in Podman, may download packages"));
+const LEVELS = { light: ["Light", "Small, well described and easy to check"], normal: ["Normal", "Most things"], heavy: ["Heavy", "Hard to get right, or easy to get wrong without anybody noticing"] };
+const modelAt = (level) => state.models?.[runner()]?.[level]?.model || "";
 const isDone = (t) => t.completed || t.status.toLowerCase() === "done";
 
 function diffView(text) {
@@ -349,7 +351,7 @@ function ideaCard(i) {
   }[i.status]();
   return h("article", { class: "card idea" },
     h("div", { class: "line small muted", style: "align-items:center" }, tag, h("span", { class: "grow" }, `${i.by === "agent" ? "From an agent" : "From you"}, ${ago(i.created)}`),
-      i.needs && ["open", "awaiting"].includes(i.status) ? h("span", { class: "badge" }, i.needs === "change" ? "Changes the project" : "Good to know") : null),
+      i.needs && ["open", "awaiting"].includes(i.status) ? h("span", { class: "badge" }, i.needs === "change" ? "Changes the project" + (i.level ? ", " + i.level : "") : "Good to know") : null),
     h("h3", {}, i.title || (i.status === "thinking" ? "Coming up with something…" : "Nothing came out of it")),
     i.text && i.text !== i.title ? markdown(i.text) : null,
     i.why ? h("div", { class: "why" }, markdown(i.why)) : null,
@@ -474,8 +476,8 @@ function launcher() {
   const bind = (key, prop = "value") => (e) => { l[key] = e.target[prop]; };
   const about = h("p", { class: "muted small" }, kind.about);
   return h("form", { class: "form", onsubmit: act(async () => {
-    const run = await api("/api/runs", "POST", { kind: l.kind, ...means(), prompt: l.prompt, task_id: l.kind === "task" ? l.task_id : "", budget_usd: Number(l.budget) || 0 });
-    Object.assign(l, { prompt: "", task_id: "" });
+    const run = await api("/api/runs", "POST", { kind: l.kind, ...means(), prompt: l.prompt, task_id: l.kind === "task" ? l.task_id : "", level: l.level, budget_usd: Number(l.budget) || 0 });
+    Object.assign(l, { prompt: "", task_id: "", level: "" });
     ui.run = run.id;
     location.hash = "#agents/" + run.id;
   }) },
@@ -487,7 +489,8 @@ function launcher() {
     h("textarea", { rows: 4, placeholder: "Describe the job", "aria-label": "Job", value: l.prompt, oninput: bind("prompt") }),
     h("div", { class: "line", style: "align-items:center" },
       commandsPick(),
-      h("input", { placeholder: "Model (optional)", "aria-label": "Model", value: l.model, oninput: bind("model") }),
+      h("select", { "aria-label": "How hard it is", title: "Picks the model. The cheapest one that can do the job is the right one.", value: l.level, onchange: bind("level") }, h("option", { value: "" }, "Let styr pick the model"), ...Object.entries(LEVELS).map(([id, [name]]) => h("option", { value: id }, name + (modelAt(id) ? ", " + modelAt(id) : "")))),
+      h("input", { placeholder: "Or a model of your own", "aria-label": "Model", value: l.model, oninput: bind("model") }),
       h("input", { placeholder: "Budget USD", "aria-label": "Budget in USD", type: "number", min: "0", step: "0.5", value: l.budget, oninput: bind("budget"), style: "width:130px" }),
       h("button", { class: "primary" }, "Start agent")));
 }
@@ -534,6 +537,26 @@ function testsDrawer() {
       h("div", { class: "line" }, h("button", { class: "primary" }, "Save"), state.tests ? h("button", { type: "button", onclick: save(() => ({ image: "", command: "", network: false })) }, "Stop testing") : null)));
 }
 
+// Which model each level gets, and how they have been doing here.
+const modelsDrawer = look(async () => {
+  const { routes, scores } = await api("/api/models");
+  const id = runner(), own = routes[id] || {};
+  const f = Object.fromEntries(Object.keys(LEVELS).map((level) => [level, {
+    model: h("input", { class: "mono", "aria-label": LEVELS[level][0] + " model", placeholder: "Its own default", value: own[level]?.model || "" }),
+    effort: id === "claude" ? h("select", { "aria-label": LEVELS[level][0] + " effort", value: own[level]?.effort || "" }, ...["", "low", "medium", "high", "xhigh", "max"].map((e) => h("option", { value: e }, e ? e + " effort" : "its own effort"))) : null,
+  }]));
+  const save = (levels) => act(async () => { await api("/api/models", "PUT", { runner: id, levels: levels() }); close(); });
+  const did = (level) => {
+    const own = scores.filter((s) => s.runner === id && s.level === level);
+    return own.length ? own.map((s) => h("div", { class: "small muted" }, `${s.model || "Its own default"}: ${s.merged} merged, ${s.failed} failed the tests, ${s.discarded} discarded${s.cost_usd && s.merged ? `, $${(s.cost_usd / s.merged).toFixed(2)} each` : ""}`)) : null;
+  };
+  const close = modal(h("h1", {}, "Models for " + runnerName(id)),
+    h("p", { class: "muted" }, "Whoever finds a job says how hard it is, and that picks the model. If the tests fail, the next try is one level up. A model you fill in yourself always wins."),
+    h("form", { class: "form", onsubmit: save(() => Object.fromEntries(Object.entries(f).map(([level, x]) => [level, { model: x.model.value.trim(), effort: x.effort?.value || "" }]))) },
+      ...Object.entries(LEVELS).map(([level, [name, about]]) => h("div", { class: "level" }, h("div", {}, h("strong", {}, name), h("div", { class: "small muted" }, about)), h("div", { class: "line" }, f[level].model, f[level].effort), did(level))),
+      h("div", { class: "line" }, h("button", { class: "primary" }, "Save"), h("button", { type: "button", onclick: save(() => ({})) }, "Back to the defaults"))));
+});
+
 function runDetail(id) {
   const box = card("", null, empty("Loading run…"));
   const log = h("div", { class: "log mono" });
@@ -558,13 +581,13 @@ function runDetail(id) {
           waiting(run) && !clash(known) && fails(run) ? [button("Have an agent fix it", "redo", "primary"), state.tests ? button("Test again and merge", "merge") : null, button("Merge anyway", "merge-untested", "", "The tests did not pass. Merge it anyway?")] : null,
           waiting(run) && !clash(known) && !fails(run) ? button((state.tests ? "Test and merge into " : "Merge into ") + state.branch, "merge", "primary") : null,
           !busy(run) ? button("Discard", "discard", "danger", "Delete this run, its branch and its log?") : null),
-          h("p", { class: "muted small" }, `${run.kind} · ${run.runner}${run.shift ? " · autonomy" : ""} · started ${ago(run.started)}${run.cost_usd ? ` · $${run.cost_usd.toFixed(2)}` : ""}${run.branch ? " · " + run.branch : ""}${run.note ? " · " + run.note : ""}`),
+          h("p", { class: "muted small" }, `${run.kind} · ${run.runner}${run.used ? " " + run.used : ""}${run.level ? " · " + run.level : ""}${run.shift ? " · autonomy" : ""} · started ${ago(run.started)}${run.cost_usd ? ` · $${run.cost_usd.toFixed(2)}` : ""}${run.branch ? " · " + run.branch : ""}${run.note ? " · " + run.note : ""}`),
           ...conflictNotes(known),
           ...(run.tested && (run.status === "testing" || run.tested.ended) ? testNotes(run) : []));
         const kids = [];
-        if (run.plan) kids.push(h("h2", { style: "margin-top:16px" }, "Proposed jobs"), h("p", {}, run.plan.summary), h("ul", { class: "rows" }, ...run.plan.jobs.map((j) => h("li", {}, h("span", { class: "badge" }, j.kind), h("span", { class: "grow", title: j.prompt }, j.title, h("div", { class: "muted small" }, j.why), j.files?.length ? h("div", { class: "muted small mono" }, j.files.join(", ")) : null),
+        if (run.plan) kids.push(h("h2", { style: "margin-top:16px" }, "Proposed jobs"), h("p", {}, run.plan.summary), h("ul", { class: "rows" }, ...run.plan.jobs.map((j) => h("li", {}, h("span", { class: "badge" }, j.kind), j.level ? h("span", { class: "badge" }, j.level) : null, h("span", { class: "grow", title: j.prompt }, j.title, h("div", { class: "muted small" }, j.why), j.files?.length ? h("div", { class: "muted small mono" }, j.files.join(", ")) : null),
           h("button", { class: "small", onclick: act(async () => { await api("/api/tasks", "POST", { title: j.title, description: j.prompt }); toast("Added to the board"); }) }, "Add task"),
-          h("button", { class: "small", onclick: () => { Object.assign(ui.launch, { kind: j.kind, prompt: j.prompt, task_id: j.task_id || "" }); ui.run = null; location.hash = "#agents"; } }, "Prepare run")))));
+          h("button", { class: "small", onclick: () => { Object.assign(ui.launch, { kind: j.kind, prompt: j.prompt, task_id: j.task_id || "", level: j.level || "" }); ui.run = null; location.hash = "#agents"; } }, "Prepare run")))));
         else if (run.result) kids.push(h("h2", { style: "margin-top:16px" }, "Result"), markdown(run.result));
         if (["review", "blocked", "testing"].includes(run.status)) {
           const { text } = await api(`/api/runs/${id}/diff`);
@@ -584,7 +607,7 @@ function agents() {
   const id = location.hash.split("/")[1] || ui.run;
   const exists = state.runs.some((r) => r.id === id);
   const coordinate = h("button", { onclick: act(async () => { const run = await api("/api/runs", "POST", { kind: "coordinator", runner: runner(), prompt: "", commands: false }); ui.run = run.id; location.hash = "#agents/" + run.id; }) }, "Ask the coordinator what is next");
-  return [head("Agents", h("button", { onclick: testsDrawer }, state.tests ? "Tests before merging: on" : "Test before merging"), coordinate),
+  return [head("Agents", h("button", { onclick: modelsDrawer }, "Models"), h("button", { onclick: testsDrawer }, state.tests ? "Tests before merging: on" : "Test before merging"), coordinate),
     h("div", { class: "grid" },
       card("c7", "Start a job", launcher()),
       card("c5", "Runs", state.runs.length ? h("div", { class: "scroll" }, h("ul", { class: "rows" }, ...state.runs.map((r) => h("li", { class: "click", "aria-current": r.id === id, onclick: () => { ui.run = r.id; location.hash = "#agents/" + r.id; } }, listBadge(r), h("span", { class: "grow" }, jobName(r)), h("span", { class: "muted small" }, ago(r.started)))))) : empty("Each agent works on its own branch. You review the diff before anything reaches your files.")),
@@ -640,9 +663,9 @@ function shiftCard(u) {
     h("div", { class: "share" }, slider, number), words,
     h("div", { class: "line", style: "margin:16px 0" },
       h("button", { class: "primary", onclick: act(async () => { await api("/api/shift", "POST", { ...means(), runner: u.runner, share: ui.share }); }) }, "Start working"), commandsPick(),
-      h("input", { placeholder: "Model (optional)", "aria-label": "Model", value: ui.launch.model, oninput: (e) => { ui.launch.model = e.target.value; } })),
+      h("input", { placeholder: "One model for everything", title: "Leave it empty and every job gets the cheapest model that can do it.", "aria-label": "Model", value: ui.launch.model, oninput: (e) => { ui.launch.model = e.target.value; } })),
     h("ul", { class: "fine muted" },
-      h("li", {}, "A coordinator finds the jobs, and up to three agents do them at the same time."),
+      h("li", {}, "A coordinator finds the jobs and says how hard each one is. Up to three agents do them at the same time, on the cheapest model that can."),
       h("li", {}, "Nothing goes in without you. Everything they make waits for your review."),
       h("li", {}, "What you use yourself counts too. The numbers come in once a minute, so it can end up a little over."),
       u.extra ? h("li", {}, "You have paid extra usage turned on, so it stops at 95% to stay clear of that.") : null),

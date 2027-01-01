@@ -65,6 +65,9 @@ func (m *Manager) Redo(id, extra string) (Run, error) {
 	if k, _ := KindByID(o.Kind); !k.Edits {
 		return Run{}, errors.New("that kind of job may not change files, so it cannot be redone")
 	}
+	if old.fails() && known(o.Level) != "" {
+		o.Level = harder(o.Level) // it was too much for that one
+	}
 	return m.start(o, extra, &old, origin{})
 }
 

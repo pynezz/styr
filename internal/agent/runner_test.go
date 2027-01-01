@@ -13,7 +13,7 @@ func TestCommandsOnlyRunInContainers(t *testing.T) {
 	for _, k := range Kinds {
 		for _, commands := range []bool{false, true} {
 			o := Options{Kind: k.ID, Commands: commands}
-			c, err := command(Runner{ID: "claude"}, k, o, boxed, nil)
+			c, err := command(Runner{ID: "claude"}, k, o, Route{}, boxed, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -26,7 +26,7 @@ func TestCommandsOnlyRunInContainers(t *testing.T) {
 				t.Errorf("%s, commands %t: %s", k.ID, commands, line)
 			}
 
-			if c, err = command(Runner{ID: "codex"}, k, o, boxed, []string{"/tree", "/my repo", "/my repo"}); err != nil {
+			if c, err = command(Runner{ID: "codex"}, k, o, Route{}, boxed, []string{"/tree", "/my repo", "/my repo"}); err != nil {
 				t.Fatal(err)
 			}
 			line = strings.Join(c.Args, " ")

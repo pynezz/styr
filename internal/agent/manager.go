@@ -33,9 +33,10 @@ type Options struct {
 	Runner    string  `json:"runner"`
 	Prompt    string  `json:"prompt"`
 	TaskID    string  `json:"task_id,omitempty"`
-	Model     string  `json:"model,omitempty"`
-	Commands  bool    `json:"commands"` // allow shell commands, in containers
-	Network   bool    `json:"network"`  // and let those download things
+	Model     string  `json:"model,omitempty"` // empty to go by Level
+	Level     string  `json:"level,omitempty"` // empty to go by Kind
+	Commands  bool    `json:"commands"`        // allow shell commands, in containers
+	Network   bool    `json:"network"`         // and let those download things
 	BudgetUSD float64 `json:"budget_usd,omitempty"`
 }
 
@@ -71,6 +72,7 @@ type Run struct {
 	Redoes string `json:"redoes,omitempty"` // the run this one puts on top of the current version
 	Idea   string `json:"idea,omitempty"`   // the suggestion it was started for
 	Shift  bool   `json:"shift,omitempty"`  // started by nobody, see Shift
+	Used   string `json:"used,omitempty"`   // the model that did it
 
 	Tested *TestResult `json:"tested,omitempty"` // unfinished while Ended is 0
 
@@ -319,6 +321,10 @@ func (m *Manager) start(o Options, extra string, old *Run, by origin) (Run, erro
 	if o.Kind != "coordinator" && o.Kind != "security-audit" && o.Kind != "verify-docs" && o.Kind != SuggestOne && strings.TrimSpace(o.Prompt) == "" {
 		return Run{}, errors.New("describe the job")
 	}
+	route, err := m.route(k, &o)
+	if err != nil {
+		return Run{}, err
+	}
 	// A custom runner brings its own way of running commands.
 	o.Commands = (o.Commands || o.Network) && len(rn.Command) == 0
 	o.Network = o.Network && o.Commands
@@ -339,7 +345,7 @@ func (m *Manager) start(o Options, extra string, old *Run, by origin) (Run, erro
 		return Run{}, err
 	}
 	id := hex.EncodeToString(raw)
-	run := &Run{Options: o, ID: id, Status: Running, Base: base, Branch: "styr/" + id, Started: time.Now().Unix(), PID: os.Getpid(), Idea: by.idea, Shift: by.shift}
+	run := &Run{Options: o, ID: id, Status: Running, Base: base, Branch: "styr/" + id, Started: time.Now().Unix(), PID: os.Getpid(), Idea: by.idea, Shift: by.shift, Used: route.Model}
 	if old != nil {
 		run.Redoes, k.brief = old.ID, redoBrief
 	}
@@ -382,7 +388,7 @@ func (m *Manager) start(o Options, extra string, old *Run, by origin) (Run, erro
 	}
 	// The last one is the main checkout, if styr was started in another one.
 	trees := []string{wt, m.repo.Dir, filepath.Dir(filepath.Dir(m.dir))}
-	cmd, err := command(*rn, k, o, append(boxed, id, wt), trees)
+	cmd, err := command(*rn, k, o, route, append(boxed, id, wt), trees)
 	if err == nil && old != nil {
 		var clashes string
 		clashes, err = m.carry(run, old)
@@ -738,6 +744,9 @@ func (m *Manager) Discard(id string) error {
 	}
 	if r.Status != Merged && r.Status != Replaced && r.Status != Done {
 		m.release(r)
+	}
+	if r.Status == Review && !r.fails() && !strings.HasPrefix(r.Note, "stopped") { // half done says nothing
+		m.keepScore(r, thrownOut)
 	}
 	m.remove(r)
 	delete(m.runs, id)

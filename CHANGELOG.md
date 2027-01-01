@@ -7,12 +7,14 @@
 - What the plan leaves open shows up on the overview as questions with the assumed answer filled in. Pick the ones you want to settle, and an agent finishes the setup with your answers.
 - Brainstorming: make a suggestion and an agent finds out if something has to change, and gets that done, or if the next agent just needs to know. Or ask an agent for a suggestion, and accept it, let it wait or refuse it.
 - Autonomy: hand over a part of what is left of your Claude usage, and agents work on the project until that is used up or your plan starts over. Everything they make waits for your review.
+- Every job gets the cheapest model that can do it. The one who finds the job says how hard it is: light, normal or heavy. If the tests fail, the next try is one level up. "Models" on the Agents page shows how each one does in your project and lets you pick others. `styr run` has `-level`.
 - A status bar at the bottom that shows how much of your plan is used and when it starts over.
 - A slider in the top right corner for a light, semi-dark or dark look. Until you touch it, it follows your system.
 - The boxes on the overview open a list of what they counted, and the project name takes you back to the overview.
 
 ### Changed
 
+- Claude Code jobs no longer run on your own default model, but on the one for their level. Fill in a model to decide for yourself, or leave a level empty under "Models" to get your default back.
 - A new look: fjord colours, sections along the top, and your tasks as a course with a star for how far you are.
 - The form for a job starts with the agent you used last.
 

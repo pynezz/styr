@@ -22,6 +22,7 @@ type Plan struct {
 type Job struct {
 	Title  string `json:"title"`
 	Kind   string `json:"kind"`
+	Level  string `json:"level,omitempty"`
 	Prompt string `json:"prompt"`
 	Why    string `json:"why"`
 	TaskID string `json:"task_id,omitempty"`

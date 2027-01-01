@@ -23,6 +23,7 @@ type Kind struct {
 	Hidden bool `json:"hidden"`
 	brief  string
 	schema string // what the answer has to look like
+	level  string // if that is not normal
 	apply  bool   // merge by itself when only project paperwork changed
 }
 
@@ -36,10 +37,10 @@ var Kinds = []Kind{
 		brief: "Check the documentation against the code. List each claim that is wrong or stale with its file:line, what the code does, and the fix."},
 	{ID: "write-docs", Name: "Write docs", About: "Write or update project documentation.", Edits: true,
 		brief: "Write or update documentation for the request below. Only state what you confirmed in the code."},
-	{ID: "security-audit", Name: "Security audit", About: "Review the code for vulnerabilities. Changes nothing.",
+	{ID: "security-audit", Name: "Security audit", About: "Review the code for vulnerabilities. Changes nothing.", level: Heavy, // nobody notices what it misses
 		brief: "Audit this repository for security problems: injection, authentication and authorisation, secrets handling, cryptography, path handling, unsafe deserialisation, dependencies and CI. For each finding give severity, file:line, how it could be exploited and the fix. Report only what you can trace in the code, and say what you did not cover."},
 	{ID: "coordinator", Name: "Coordinator", About: "Read the project state and propose the next jobs.", Hidden: true, schema: planSchema,
-		brief: "You are the project coordinator. Study the plans, tasks and recent history, then propose at most 6 next jobs that can each be done independently. Do not do them yourself.\n\nThe jobs run at the same time, each on its own copy of the project, and are merged one by one. Two jobs that change the same file will clash. So look up which files each job will probably change and list them, leaving out CHANGELOG.md. Do not propose two jobs that need the same file, or one that needs a file from the work already under way: make them one job, or leave the later one out and mention it in the summary.\n\nYour answer is one JSON object, and nothing after it: {\"summary\": \"…\", \"jobs\": [{\"title\": \"…\", \"kind\": \"task, research, verify-docs, write-docs or security-audit\", \"prompt\": \"the complete job\", \"why\": \"…\", \"task_id\": \"if it is a task on the board\", \"files\": [\"…\"]}]}."},
+		brief: "You are the project coordinator. Study the plans, tasks and recent history, then propose at most 6 next jobs that can each be done independently. Do not do them yourself.\n\nThe jobs run at the same time, each on its own copy of the project, and are merged one by one. Two jobs that change the same file will clash. So look up which files each job will probably change and list them, leaving out CHANGELOG.md. Do not propose two jobs that need the same file, or one that needs a file from the work already under way: make them one job, or leave the later one out and mention it in the summary.\n\nYour answer is one JSON object, and nothing after it: {\"summary\": \"…\", \"jobs\": [{\"title\": \"…\", \"kind\": \"task, research, verify-docs, write-docs or security-audit\", \"level\": \"light, normal or heavy\", \"prompt\": \"the complete job\", \"why\": \"…\", \"task_id\": \"if it is a task on the board\", \"files\": [\"…\"]}]}.\n\n" + levelGuide},
 	{ID: Setup, Name: "Set up", About: "Turn a name and a purpose into a plan, docs and first tasks.", Edits: true, Hidden: true, apply: true,
 		brief: `You are setting up a project so that people and coding agents can start working on it right away. The person gave you its name and purpose below. Everything else is up to you. If there is code here already, look through it first and describe what is really there.
 
@@ -82,8 +83,10 @@ Stay with what was suggested and do not make it bigger.
 - title: the suggestion in a few words
 - text: one to three sentences to the person on what you decided and why
 - needs: "change" or "context"
+- level: "light", "normal" or "heavy"
 - job: for a change, complete instructions for the agent that will do it: what to do, which files it is about and how to tell that it is done. If it is too big for one sitting, the job is to work it into PLAN.md and add tasks for it, not to build it. For context, the note as the next agent should read it.
 
+` + levelGuide + `
 Write title and text in the language of the suggestion.`},
 	{ID: SuggestOne, Name: "Suggest something", About: "Come up with one suggestion for the project. Changes nothing.", Hidden: true, schema: findingSchema,
 		brief: `Come up with one suggestion for this project: the one thing that would do it the most good right now. Something to add, something to make simpler, something everybody forgot about, or something to get rid of. Look at the plan, the tasks, the code and the recent history first, and suggest something that fits this project and not just any project.
@@ -94,8 +97,10 @@ Leave out what is planned or under way already, and what has been suggested befo
 - title: the suggestion in a few words
 - text: two to five sentences to the person: what you suggest, why it is worth it, and what it costs
 - needs: "change" if something in the project has to be different because of it, or "context" if it is enough that the agent with the next job knows about it
+- level: "light", "normal" or "heavy"
 - job: complete instructions for the agent that will do it if the person says yes: what to do, which files it is about and how to tell that it is done. If it is too big for one sitting, the job is to work it into PLAN.md and add tasks for it, not to build it.
 
+` + levelGuide + `
 Write title and text in the language the plan is written in, in a relaxed and direct tone.`},
 }
 
@@ -117,9 +122,9 @@ func KindByID(id string) (Kind, bool) {
 	return Kind{}, false
 }
 
-const planSchema = `{"type":"object","required":["summary","jobs"],"properties":{"summary":{"type":"string"},"jobs":{"type":"array","maxItems":6,"items":{"type":"object","required":["title","kind","prompt","why","files"],"properties":{"title":{"type":"string"},"kind":{"enum":["task","research","verify-docs","write-docs","security-audit"]},"prompt":{"type":"string"},"why":{"type":"string"},"task_id":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}}}}}}`
+const planSchema = `{"type":"object","required":["summary","jobs"],"properties":{"summary":{"type":"string"},"jobs":{"type":"array","maxItems":6,"items":{"type":"object","required":["title","kind","level","prompt","why","files"],"properties":{"title":{"type":"string"},"level":{"enum":["light","normal","heavy"]},"kind":{"enum":["task","research","verify-docs","write-docs","security-audit"]},"prompt":{"type":"string"},"why":{"type":"string"},"task_id":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}}}}}}`
 
-const findingSchema = `{"type":"object","required":["title","text","needs","job"],"properties":{"title":{"type":"string"},"text":{"type":"string"},"needs":{"enum":["change","context"]},"job":{"type":"string"}}}`
+const findingSchema = `{"type":"object","required":["title","text","needs","level","job"],"properties":{"level":{"enum":["light","normal","heavy"]},"title":{"type":"string"},"text":{"type":"string"},"needs":{"enum":["change","context"]},"job":{"type":"string"}}}`
 
 const findingGuide = `Your answer is one JSON object with these fields, and nothing after it:
 `
@@ -172,7 +177,7 @@ func Runners(configDir string) []Runner {
 // it never shows up in the process list. boxed starts the server that runs
 // shell commands in containers, for jobs that may use them. trees are the
 // folders Codex could know the project by.
-func command(rn Runner, k Kind, o Options, boxed, trees []string) (*exec.Cmd, error) {
+func command(rn Runner, k Kind, o Options, to Route, boxed, trees []string) (*exec.Cmd, error) {
 	switch rn.ID {
 	case "claude":
 		tools := []string{"Read", "Glob", "Grep"}
@@ -210,8 +215,11 @@ func command(rn Runner, k Kind, o Options, boxed, trees []string) (*exec.Cmd, er
 		if len(allow) > 0 {
 			args = append(args, "--allowedTools", strings.Join(allow, ","))
 		}
-		if o.Model != "" {
-			args = append(args, "--model", o.Model)
+		if to.Model != "" {
+			args = append(args, "--model", to.Model)
+		}
+		if to.Effort != "" {
+			args = append(args, "--effort", to.Effort)
 		}
 		if o.BudgetUSD > 0 {
 			args = append(args, "--max-budget-usd", fmt.Sprintf("%.2f", o.BudgetUSD))
@@ -257,14 +265,14 @@ func command(rn Runner, k Kind, o Options, boxed, trees []string) (*exec.Cmd, er
 			args = append(args, "-c", server+"command="+string(bin), "-c", server+"args="+string(rest), "-c", server+"required=true",
 				"-c", server+"tool_timeout_sec=900", "-c", server+"tools."+box.Tool+`.approval_mode="approve"`)
 		}
-		if o.Model != "" {
-			args = append(args, "--model", o.Model)
+		if to.Model != "" {
+			args = append(args, "--model", to.Model)
 		}
 		return exec.Command("codex", append(args, "-")...), nil
 	}
 	if len(rn.Command) > 0 {
 		c := exec.Command(rn.Command[0], rn.Command[1:]...)
-		c.Env = append(os.Environ(), "STYR_KIND="+k.ID, fmt.Sprintf("STYR_EDITS=%t", k.Edits))
+		c.Env = append(os.Environ(), "STYR_KIND="+k.ID, "STYR_LEVEL="+o.Level, "STYR_MODEL="+to.Model, fmt.Sprintf("STYR_EDITS=%t", k.Edits))
 		return c, nil
 	}
 	return nil, fmt.Errorf("unknown runner %q", rn.ID)

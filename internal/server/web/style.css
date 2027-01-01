@@ -261,6 +261,9 @@ body[data-view="start"] main { min-height: 100vh; padding: 72px 20px 40px; displ
 .q label { font-weight: 600; overflow-wrap: anywhere; cursor: pointer; }
 .q input { width: 100%; background: var(--surface); }
 
+.level { display: grid; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.level input { flex: 1; }
+
 .ideas { display: grid; gap: 20px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); align-items: start; margin-bottom: 28px; }
 .idea { display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
 .idea h3 { font-size: 16px; }

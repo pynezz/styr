@@ -51,6 +51,13 @@ func Context(r *gitx.Repo, m *agent.Manager, o agent.Options) (string, error) {
 			fmt.Fprintf(&s, "\nMissing standard files: %s\n", strings.Join(m, ", "))
 		}
 	}
+	if overview {
+		if r, err := m.Recipe(); err == nil && r != nil {
+			s.WriteString("\n## Levels\n\nEvery job is tested before it goes in, and done again one level up if that fails. So when in doubt between two levels, take the lower one.\n")
+		} else {
+			s.WriteString("\n## Levels\n\nNothing tests the jobs here, a person has to notice what is wrong. So when in doubt between two levels, take the higher one.\n")
+		}
+	}
 	if o.Kind == agent.SuggestOne {
 		suggested(&s, m.Ideas())
 	}

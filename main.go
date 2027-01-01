@@ -616,12 +616,13 @@ func runCmd(repo *gitx.Repo, store *guard.Store, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	runner := fs.String("runner", "claude", "claude, codex or a name from runners.json")
 	model := fs.String("model", "", "model override")
+	level := fs.String("level", "", "light, normal or heavy, which picks the model (default: by the kind of job)")
 	task := fs.String("task", "", "task id to work on")
 	commands := fs.Bool("commands", false, "allow shell commands, each in a Podman container")
 	network := fs.Bool("network", false, "same, and let them download dependencies")
 	budget := fs.Float64("budget", 0, "spend limit in USD (claude)")
 	_ = fs.Parse(args[1:])
-	o := agent.Options{Kind: kind, Runner: *runner, Model: *model, TaskID: *task, Commands: *commands, Network: *network, BudgetUSD: *budget, Prompt: strings.Join(fs.Args(), " ")}
+	o := agent.Options{Kind: kind, Runner: *runner, Model: *model, Level: *level, TaskID: *task, Commands: *commands, Network: *network, BudgetUSD: *budget, Prompt: strings.Join(fs.Args(), " ")}
 	if o.Prompt == "" && o.TaskID != "" {
 		o.Prompt = "Complete task " + o.TaskID + "."
 	}

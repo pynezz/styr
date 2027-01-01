@@ -150,6 +150,29 @@ of that, did you?)
 The numbers come from asking Claude Code for `/usage`, which is free and uses its
 own login. styr never sees that. Codex doesn't have this yet.
 
+### The cheapest one that can do it
+
+You don't need the big model to fix a typo. Whoever finds a job also says how hard
+it is, and that picks the model:
+
+| Level | For | Claude Code |
+|---|---|---|
+| light | small, well described, easy to check | `haiku` |
+| normal | most things | `sonnet` |
+| heavy | hard to get right, or easy to get wrong without anybody noticing | `opus` |
+
+The coordinator sets the level of the jobs it finds, and the agent that checks a
+suggestion does the same. Jobs you write yourself are normal and security audits
+are heavy, unless you say otherwise. If the tests fail and you have an agent fix
+it, that one is a level up. So turn on the tests below: then styr can afford to
+start cheap.
+
+Press **Models** on the Agents page to change what a level means, and to see how
+each model has been doing in your project. It ends up in
+`~/.config/styr/models.json`. A model you fill in for a job always wins. Codex uses
+its own default until you fill in something else. Your own runners get `STYR_LEVEL`
+and `STYR_MODEL` and can do with them what they like.
+
 ### Tests before anything goes in
 
 Two changes can fit together line by line and still break each other. Press

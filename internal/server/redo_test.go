@@ -56,6 +56,9 @@ func TestRedoPutsTheWorkOnTopOfTheBranch(t *testing.T) {
 	if again.Status != agent.Review || again.Redoes != ids[1] || again.Base != git("rev-parse", "HEAD") {
 		t.Fatalf("%+v", again)
 	}
+	if again.Level != agent.Normal {
+		t.Fatalf("a clash is nobody's fault, but it went to %s", again.Level)
+	}
 	refused(t, h, "/api/runs/"+ids[1]+"/redo", "somebody is on it already")
 	if c := conflicts(t, h, again.ID); c != "null" {
 		t.Fatal(c)

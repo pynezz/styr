@@ -29,7 +29,7 @@ func told(t *testing.T, kind string) string {
 }
 
 func say(needs, title, job string) string {
-	b, _ := json.Marshal(map[string]string{"needs": needs, "title": title, "text": "Because.", "job": job})
+	b, _ := json.Marshal(map[string]string{"needs": needs, "title": title, "text": "Because.", "level": "light", "job": job})
 	return "cat <<'X'\nLet me see {\"a\": 1}.\n\n```json\n" + string(b) + "\n```\nX"
 }
 
@@ -61,7 +61,7 @@ func TestASuggestionThatNeedsAChangeGetsOne(t *testing.T) {
 		t.Fatalf("%+v", i)
 	}
 	run, err := s.Agents.Get(i.Run)
-	if err != nil || run.Status != agent.Review || run.Kind != "task" || !strings.HasPrefix(run.Prompt, "Dark mode\n") {
+	if err != nil || run.Status != agent.Review || run.Kind != "task" || run.Level != agent.Light || !strings.HasPrefix(run.Prompt, "Dark mode\n") {
 		t.Fatalf("%+v %v", run, err)
 	}
 	for kind, want := range map[string]string{"check": "It hurts my eyes", "task": "> It hurts my eyes\n> at night\n\nAn agent looked into it:\n\nAdd dark.css."} {

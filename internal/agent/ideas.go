@@ -30,6 +30,7 @@ type Idea struct {
 	Why     string `json:"why,omitempty"`   // what the agent that checked it thinks
 	Needs   string `json:"needs,omitempty"` // empty until an agent has said so
 	Job     string `json:"job,omitempty"`   // what the next agent is told
+	Level   string `json:"level,omitempty"` // how hard that is
 	Run     string `json:"run,omitempty"`   // the one that works on it, or took it along
 	Note    string `json:"note,omitempty"`  // why it is not getting anywhere
 	Created int64  `json:"created"`
@@ -80,6 +81,7 @@ type finding struct {
 	Title string `json:"title"`
 	Text  string `json:"text"`
 	Needs string `json:"needs"`
+	Level string `json:"level"`
 	Job   string `json:"job"`
 }
 
@@ -272,7 +274,7 @@ func (m *Manager) carryOut(id string) error {
 	if err != nil {
 		return err
 	}
-	o := Options{Kind: "task", Runner: i.Runner, Model: i.Model, Commands: i.Commands, Network: i.Network, Prompt: i.Title + "\n\n" + i.brief()}
+	o := Options{Kind: "task", Runner: i.Runner, Model: i.Model, Level: known(i.Level), Commands: i.Commands, Network: i.Network, Prompt: i.Title + "\n\n" + i.brief()}
 	_, err = m.start(o, "## Task files\n\nOnly for when the job is to add or change tasks.\n\n"+guide, nil, origin{idea: id})
 	return err
 }
@@ -410,14 +412,14 @@ func (m *Manager) settle(run *Run, status, note string, res *outcome, store *gua
 		case status != Done && status != Review:
 			i.Note = strings.TrimPrefix(strings.TrimSpace(note+": "+clip(said, 300)), ": ")
 		case run.Kind == SuggestOne && ok:
-			i.Title, i.Text, i.Needs, i.Job = f.Title, f.Text, f.Needs, f.Job
+			i.Title, i.Text, i.Needs, i.Level, i.Job = f.Title, f.Text, f.Needs, known(f.Level), f.Job
 		case run.Kind == SuggestOne && said != "":
 			title, _, _ := strings.Cut(strings.TrimLeft(said, "#* "), "\n")
 			i.Title, i.Text, i.Needs = clip(title, 80), clip(said, maxIdea), NeedsChange
 		case run.Kind == SuggestOne:
 			i.Note = "the agent had nothing to say"
 		case ok:
-			i.Title, i.Why, i.Needs, i.Job = f.Title, f.Text, f.Needs, f.Job
+			i.Title, i.Why, i.Needs, i.Level, i.Job = f.Title, f.Text, f.Needs, known(f.Level), f.Job
 			if next = f.Needs == NeedsChange; !next {
 				i.Status, i.Run = Noted, ""
 			}

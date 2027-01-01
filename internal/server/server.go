@@ -168,6 +168,7 @@ func (s *Server) Handler() http.Handler {
 	s.agentRoutes(get, write)
 	s.ideaRoutes(write)
 	s.shiftRoutes(get, write)
+	s.levelRoutes(get, write)
 	static, err := fs.Sub(web, "web")
 	if err != nil {
 		panic(err)
@@ -207,6 +208,8 @@ type State struct {
 	Ideas     []agent.Idea       `json:"ideas"`
 	Shift     *agent.Shift       `json:"shift"`   // work that goes on by itself, now or last time
 	Metered   []string           `json:"metered"` // runners that can tell how much of the plan is used
+
+	Models map[string]map[string]agent.Route `json:"models"` // what each level means, by runner
 }
 
 func (s *Server) state() (State, error) {
@@ -220,6 +223,8 @@ func (s *Server) state() (State, error) {
 	st := State{Name: project.Name(r), Fresh: project.Fresh(r), Path: tilde(r.Dir), Version: s.Version, Branch: r.Branch(), Dirty: []string{},
 		Runs: runs, Runners: agent.Runners(s.Agents.ConfigDir()), Kinds: agent.Kinds, Missing: project.Missing(r),
 		Questions: s.questions(), Ideas: ideas, Shift: s.Agents.Shift(), Metered: s.Agents.Metered()}
+	// If that file is broken, starting a job says so. The page still works.
+	st.Models, _ = s.Agents.Routes()
 	st.Head, _ = r.Line("rev-parse", "-q", "--verify", "HEAD")
 	files, err := r.Files()
 	if err != nil {
