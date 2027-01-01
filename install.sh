@@ -129,9 +129,9 @@ banner() { # version
      _
  ___| |_ _   _ _ __
 / __| __| | | | '__|
-\__ \ |_| |_| | |
+\__ \ |_| |_| | | no hassle project management
 |___/\__|\__, |_|
-         |___/   no hassle.
+         |___/
 ART
 	echo
 }
@@ -153,7 +153,7 @@ else
 	banner "${tag#v}"
 	download SHA256SUMS || fail "could not download SHA256SUMS $missing"
 	if [ -x "$bindir/styr" ] && matches "$bindir/styr" "$tmp/SHA256SUMS"; then
-		echo "You already have the newest version. Nothing to do, no hassle."
+		echo -e "You already have the latest version. Exiting."
 		path_hint
 		exit 0
 	fi
@@ -168,5 +168,6 @@ chmod 755 "$tmp/styr"
 mv "$tmp/styr" "$bindir/styr"
 
 echo "Installed $bindir/styr"
+echo "A free and standalone plug-n-play project management software.
 path_hint
 echo "Next, in any folder:  styr"
