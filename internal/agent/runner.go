@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 
@@ -42,8 +43,8 @@ var Kinds = []Kind{
 Do this, in this order. The person is watching the files appear, so write each one as soon as it is ready:
 
 1. PLAN.md: the goal in a sentence or two, then 2 to 4 milestones as "## " headings, each with a short "- [ ] " checklist.
-2. The first 4 to 8 tasks, one file each, most important first. Make them small enough for one sitting. The first one must be possible to start right now.
-3. AGENTS.md: replace the placeholder text with what you know. Leave a build command out rather than guess it. If the project needs a toolchain or packages, name the container image and the folder its dependencies go in. If it needs neither, drop the part about Podman.
+2. The first 4 to 8 tasks, one file each, most important first. Make them small enough for one sitting. The first one must be possible to start right now. Where a task installs, builds or tests something, say that it happens in Podman.
+3. AGENTS.md: replace the placeholder text with what you know. Leave a build command out rather than guess it. The rule that nothing gets installed on the host and that everything runs in Podman always stays, also when there is no code yet. Swap the example under it for one that fits the project: the container image, and the folder its dependencies go in, once for each part if there are several.
 4. README.md: short and plain, what it is and who it is for.
 
 Where the purpose leaves something open, make a sensible choice and list it under "## Open questions" in PLAN.md. Do not ask and do not wait. Do not write code yet, and do not create other files. Files someone has already written stay as they are, except where they still hold placeholder text.
@@ -110,8 +111,9 @@ func Runners(configDir string) []Runner {
 
 // command builds the process for a run. The prompt is always sent on stdin so
 // it never shows up in the process list. boxed starts the server that runs
-// shell commands in containers, for jobs that may use them.
-func command(rn Runner, k Kind, o Options, boxed []string) (*exec.Cmd, error) {
+// shell commands in containers, for jobs that may use them. trees are the
+// folders Codex could know the project by.
+func command(rn Runner, k Kind, o Options, boxed, trees []string) (*exec.Cmd, error) {
 	switch rn.ID {
 	case "claude":
 		tools := []string{"Read", "Glob", "Grep"}
@@ -166,7 +168,23 @@ func command(rn Runner, k Kind, o Options, boxed []string) (*exec.Cmd, error) {
 		}
 		// Codex reads files with its own shell, so that one stays. Without a
 		// network it cannot install anything here.
-		args := []string{"exec", "--json", "--sandbox", sandbox, "-c", "sandbox_workspace_write.network_access=false"}
+		args := []string{"exec", "--json", "--sandbox", sandbox, "-c", "sandbox_workspace_write.network_access=false",
+			// The person's own servers, apps and plugins would run on this
+			// machine, with the person's accounts. Their login still counts.
+			"--ignore-user-config", "-c", "features.apps=false", "-c", "features.plugins=false"}
+		// Codex loads settings from a repository it trusts, which can start
+		// programs, and it trusts and remembers any it may write to.
+		trust := []string{}
+		for _, t := range trees {
+			b, err := json.Marshal(t)
+			if err != nil {
+				return nil, err
+			}
+			if e := string(b) + `={trust_level="untrusted"}`; !slices.Contains(trust, e) {
+				trust = append(trust, e)
+			}
+		}
+		args = append(args, "-c", "projects={"+strings.Join(trust, ",")+"}")
 		if o.Commands {
 			bin, err := json.Marshal(boxed[0]) // also a valid TOML string
 			if err != nil {

@@ -202,6 +202,12 @@ func Sweep(root string, kept map[string]bool) ([]string, error) {
 	return out, nil
 }
 
+// Podman gives a container its own resolver at this address and, after it, the
+// name servers of this machine. A VPN often blocks those, and Alpine gives up
+// on a name when any of them stays silent. The first one asks this machine,
+// so it is enough.
+const resolve = `if grep -qs '^nameserver 10\.0\.2\.3$' /etc/resolv.conf; then echo 'nameserver 10.0.2.3' > /etc/resolv.conf; fi 2>/dev/null; exec sh -c "$1"`
+
 // args is the podman command line for one command.
 func (b *Box) args(img, command string) []string {
 	a := []string{"run", "--rm", "--replace", "--quiet", "--name", "styr-" + b.id,
@@ -235,7 +241,7 @@ func (b *Box) args(img, command string) []string {
 		sum := sha256.Sum256([]byte(f))
 		a = append(a, "-v", "styr-"+b.id+"-"+hex.EncodeToString(sum[:6])+":"+work+"/"+f)
 	}
-	return append(a, "--entrypoint", "sh", img, "-c", command)
+	return append(a, "--entrypoint", "sh", img, "-c", resolve, "sh", command)
 }
 
 // Run executes a shell command in a fresh container. The text is for the agent.

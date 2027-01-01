@@ -13,7 +13,7 @@ func TestCommandsOnlyRunInContainers(t *testing.T) {
 	for _, k := range Kinds {
 		for _, commands := range []bool{false, true} {
 			o := Options{Kind: k.ID, Commands: commands}
-			c, err := command(Runner{ID: "claude"}, k, o, boxed)
+			c, err := command(Runner{ID: "claude"}, k, o, boxed, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -26,12 +26,18 @@ func TestCommandsOnlyRunInContainers(t *testing.T) {
 				t.Errorf("%s, commands %t: %s", k.ID, commands, line)
 			}
 
-			if c, err = command(Runner{ID: "codex"}, k, o, boxed); err != nil {
+			if c, err = command(Runner{ID: "codex"}, k, o, boxed, []string{"/tree", "/my repo", "/my repo"}); err != nil {
 				t.Fatal(err)
 			}
 			line = strings.Join(c.Args, " ")
 			if !strings.Contains(line, "network_access=false") || strings.Contains(line, `mcp_servers.styr.command="/opt/my \"styr\""`) != commands {
 				t.Errorf("%s, commands %t: %s", k.ID, commands, line)
+			}
+			// Nothing the repository or the person has set up comes along.
+			for _, want := range []string{"--ignore-user-config", "features.apps=false", "features.plugins=false", `projects={"/tree"={trust_level="untrusted"},"/my repo"={trust_level="untrusted"}}`} {
+				if !slices.Contains(c.Args, want) {
+					t.Errorf("%s: codex runs without %s", k.ID, want)
+				}
 			}
 		}
 	}

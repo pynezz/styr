@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Codex jobs no longer use your own Codex settings, servers and connected apps. Pick a model in the form if you do not want Codex's default.
+
+### Fixed
+
+- A repository could start programs on your machine through its own Codex settings. Those are no longer loaded, and Codex no longer puts your projects on its list of trusted ones when styr runs it.
+- Downloads in Alpine images work with a VPN on.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

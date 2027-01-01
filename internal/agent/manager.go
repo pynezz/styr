@@ -344,7 +344,9 @@ func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 	if o.Network {
 		boxed = append(boxed, "-network")
 	}
-	cmd, err := command(*rn, k, o, append(boxed, id, wt))
+	// The last one is the main checkout, if styr was started in another one.
+	trees := []string{wt, m.repo.Dir, filepath.Dir(filepath.Dir(m.dir))}
+	cmd, err := command(*rn, k, o, append(boxed, id, wt), trees)
 	if err == nil && old != nil {
 		var clashes string
 		clashes, err = m.carry(run, old)

@@ -102,7 +102,9 @@ waits for you like the rest.
 - With Claude Code, repository settings and hooks are not loaded, file access is
   limited to the worktree, and shell commands are off unless you allow them.
 - With Codex, styr sets `--sandbox read-only` or `workspace-write` and keeps the
-  network off, also if your own Codex settings turn it on.
+  network off. Your login is used, but your Codex settings, servers and apps stay
+  out of it, and so do the repository's. That goes for your default model too, so
+  fill in the model field if you care which one you get.
 - A custom runner gets **no** sandbox from styr. Run it in a container if you do
   not trust it.
 
