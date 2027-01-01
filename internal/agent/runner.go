@@ -19,8 +19,11 @@ type Kind struct {
 	About string `json:"about"`
 	Edits bool   `json:"edits"` // may change files
 	Web   bool   `json:"web"`
-	brief string
-	apply bool // merge by itself when only project paperwork changed
+	// Started from its own place in styr instead of the job form.
+	Hidden bool `json:"hidden"`
+	brief  string
+	schema string // what the answer has to look like
+	apply  bool   // merge by itself when only project paperwork changed
 }
 
 // Kinds are the built in jobs.
@@ -35,9 +38,9 @@ var Kinds = []Kind{
 		brief: "Write or update documentation for the request below. Only state what you confirmed in the code."},
 	{ID: "security-audit", Name: "Security audit", About: "Review the code for vulnerabilities. Changes nothing.",
 		brief: "Audit this repository for security problems: injection, authentication and authorisation, secrets handling, cryptography, path handling, unsafe deserialisation, dependencies and CI. For each finding give severity, file:line, how it could be exploited and the fix. Report only what you can trace in the code, and say what you did not cover."},
-	{ID: "coordinator", Name: "Coordinator", About: "Read the project state and propose the next jobs.",
-		brief: "You are the project coordinator. Study the plans, tasks and recent history, then propose at most 6 next jobs that can each be done independently. Do not do them yourself.\n\nThe jobs run at the same time, each on its own copy of the project, and are merged one by one. Two jobs that change the same file will clash. So look up which files each job will probably change and list them, leaving out CHANGELOG.md. Do not propose two jobs that need the same file, or one that needs a file from the work already under way: make them one job, or leave the later one out and mention it in the summary."},
-	{ID: Setup, Name: "Set up", About: "Turn a name and a purpose into a plan, docs and first tasks.", Edits: true, apply: true,
+	{ID: "coordinator", Name: "Coordinator", About: "Read the project state and propose the next jobs.", Hidden: true, schema: planSchema,
+		brief: "You are the project coordinator. Study the plans, tasks and recent history, then propose at most 6 next jobs that can each be done independently. Do not do them yourself.\n\nThe jobs run at the same time, each on its own copy of the project, and are merged one by one. Two jobs that change the same file will clash. So look up which files each job will probably change and list them, leaving out CHANGELOG.md. Do not propose two jobs that need the same file, or one that needs a file from the work already under way: make them one job, or leave the later one out and mention it in the summary.\n\nYour answer is one JSON object, and nothing after it: {\"summary\": \"…\", \"jobs\": [{\"title\": \"…\", \"kind\": \"task, research, verify-docs, write-docs or security-audit\", \"prompt\": \"the complete job\", \"why\": \"…\", \"task_id\": \"if it is a task on the board\", \"files\": [\"…\"]}]}."},
+	{ID: Setup, Name: "Set up", About: "Turn a name and a purpose into a plan, docs and first tasks.", Edits: true, Hidden: true, apply: true,
 		brief: `You are setting up a project so that people and coding agents can start working on it right away. The person gave you its name and purpose below. Everything else is up to you. If there is code here already, look through it first and describe what is really there.
 
 Do this, in this order. The person is watching the files appear, so write each one as soon as it is ready:
@@ -47,13 +50,62 @@ Do this, in this order. The person is watching the files appear, so write each o
 3. AGENTS.md: replace the placeholder text with what you know. Leave a build command out rather than guess it. The rule that nothing gets installed on the host and that everything runs in Podman always stays, also when there is no code yet. Swap the example under it for one that fits the project: the container image, and the folder its dependencies go in, once for each part if there are several.
 4. README.md: short and plain, what it is and who it is for.
 
-Where the purpose leaves something open, make a sensible choice and list it under "## Open questions" in PLAN.md. Do not ask and do not wait. Do not write code yet, and do not create other files. Files someone has already written stay as they are, except where they still hold placeholder text.
+Where the purpose leaves something open, make a sensible choice, work from it, and list it under "## Open questions" at the end of PLAN.md. One line each, in exactly this form, with the heading and the word Default in English whatever language the rest is in:
+
+- Should it work without a network? Default: Yes, everything stays on the phone
+
+The person gets these as a form with your default filled in. So ask what can be answered in a few words, write the default the way the person would have typed it, and only ask what would change the plan, 6 at most. Do not wait for the answers. Do not write code yet, and do not create other files. Files someone has already written stay as they are, except where they still hold placeholder text.
 
 Write in the language the person used, in a relaxed and direct tone. Finish with two or three sentences to the person: what you set up and what to start with.`},
+	{ID: Answers, Name: "Finish setup", About: "Work the answers to open questions into the plan, docs and tasks.", Edits: true, Hidden: true, apply: true,
+		brief: `This project was set up with some questions left open and a default assumed for each. The person has now answered the ones below. Finish the setup with those answers. The person is watching the files change, so write each one as soon as it is ready:
+
+1. PLAN.md: take every question below out of "## Open questions" and write what was decided as a line under "## Decisions", a heading right above it that you add if it is missing. Leave the questions that are not below exactly as they are, and remove the heading when none are left. Then bring the goal and the milestones in line with the answers.
+2. The task files: change what the answers change, and add what they add. Never delete one: turn a task that is no longer needed into one that is. Leave tasks that are done or in progress as they are, and add a new one for what has to be different.
+3. AGENTS.md and README.md: only where an answer makes them wrong or incomplete.
+
+An answer can be the same as the default. Then write it down as decided and leave the rest alone. If an answer raises a new question that would change the plan, make a sensible choice and add it under "## Open questions" in exactly the form "- Question? Default: your choice". Do not ask and do not wait.
+
+Do not change code or any other file. If there is code already that does something else than an answer says, add a task for it.
+
+Write in the language the person used, in a relaxed and direct tone. Finish with two or three sentences to the person: what changed because of the answers and what to start with.`},
+	{ID: CheckIdea, Name: "Check a suggestion", About: "Find out what a suggestion takes. Changes nothing.", Hidden: true, schema: findingSchema,
+		brief: `A person who works on this project made the suggestion below. Find out what it takes, without doing it. Look at the plan, the tasks and the code it is about.
+
+It needs a change if something in the project has to be different because of it: code, docs, the plan, a new task, or a line in AGENTS.md for a rule that should hold from now on. Another agent starts on that right after you, and the person reviews the result.
+
+It is context if nothing has to be written down, and it is enough that the agent with the next job knows about it: a preference, some background, something to look out for. It is passed on once. If the project does already what is suggested, that is context too, and say so.
+
+Stay with what was suggested and do not make it bigger.
+
+` + findingGuide + `
+- title: the suggestion in a few words
+- text: one to three sentences to the person on what you decided and why
+- needs: "change" or "context"
+- job: for a change, complete instructions for the agent that will do it: what to do, which files it is about and how to tell that it is done. If it is too big for one sitting, the job is to work it into PLAN.md and add tasks for it, not to build it. For context, the note as the next agent should read it.
+
+Write title and text in the language of the suggestion.`},
+	{ID: SuggestOne, Name: "Suggest something", About: "Come up with one suggestion for the project. Changes nothing.", Hidden: true, schema: findingSchema,
+		brief: `Come up with one suggestion for this project: the one thing that would do it the most good right now. Something to add, something to make simpler, something everybody forgot about, or something to get rid of. Look at the plan, the tasks, the code and the recent history first, and suggest something that fits this project and not just any project.
+
+Leave out what is planned or under way already, and what has been suggested before, also in other words. What was refused tells you what the person does not care for.
+
+` + findingGuide + `
+- title: the suggestion in a few words
+- text: two to five sentences to the person: what you suggest, why it is worth it, and what it costs
+- needs: "change" if something in the project has to be different because of it, or "context" if it is enough that the agent with the next job knows about it
+- job: complete instructions for the agent that will do it if the person says yes: what to do, which files it is about and how to tell that it is done. If it is too big for one sitting, the job is to work it into PLAN.md and add tasks for it, not to build it.
+
+Write title and text in the language the plan is written in, in a relaxed and direct tone.`},
 }
 
-// Setup is the kind that fills in a new project.
-const Setup = "setup"
+// Kinds that other parts of styr start.
+const (
+	Setup      = "setup"   // fills in a new project
+	Answers    = "answers" // and goes on when its questions are answered
+	CheckIdea  = "check"   // finds out what a suggestion takes
+	SuggestOne = "suggest" // comes up with one
+)
 
 // KindByID finds a kind.
 func KindByID(id string) (Kind, bool) {
@@ -67,6 +119,11 @@ func KindByID(id string) (Kind, bool) {
 
 const planSchema = `{"type":"object","required":["summary","jobs"],"properties":{"summary":{"type":"string"},"jobs":{"type":"array","maxItems":6,"items":{"type":"object","required":["title","kind","prompt","why","files"],"properties":{"title":{"type":"string"},"kind":{"enum":["task","research","verify-docs","write-docs","security-audit"]},"prompt":{"type":"string"},"why":{"type":"string"},"task_id":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}}}}}}`
 
+const findingSchema = `{"type":"object","required":["title","text","needs","job"],"properties":{"title":{"type":"string"},"text":{"type":"string"},"needs":{"enum":["change","context"]},"job":{"type":"string"}}}`
+
+const findingGuide = `Your answer is one JSON object with these fields, and nothing after it:
+`
+
 // claudeRun is what Claude Code calls the tool that runs commands.
 const claudeRun = "mcp__" + box.Server + "__" + box.Tool
 
@@ -76,6 +133,7 @@ type Runner struct {
 	Name      string   `json:"name"`
 	Available bool     `json:"available"`
 	Command   []string `json:"-"` // custom runners
+	Usage     []string `json:"-"` // what prints how much of its plan is used
 }
 
 // Runners lists the tools found on this machine, plus custom ones from
@@ -90,6 +148,7 @@ func Runners(configDir string) []Runner {
 	var custom map[string]struct {
 		Name    string   `json:"name"`
 		Command []string `json:"command"`
+		Usage   []string `json:"usage"`
 	}
 	if b, err := os.ReadFile(configDir + "/runners.json"); err == nil && json.Unmarshal(b, &custom) == nil {
 		ids := []string{}
@@ -103,7 +162,7 @@ func Runners(configDir string) []Runner {
 				continue
 			}
 			_, err := exec.LookPath(c.Command[0])
-			out = append(out, Runner{ID: id, Name: c.Name, Command: c.Command, Available: err == nil})
+			out = append(out, Runner{ID: id, Name: c.Name, Command: c.Command, Usage: c.Usage, Available: err == nil})
 		}
 	}
 	return out
@@ -157,8 +216,8 @@ func command(rn Runner, k Kind, o Options, boxed, trees []string) (*exec.Cmd, er
 		if o.BudgetUSD > 0 {
 			args = append(args, "--max-budget-usd", fmt.Sprintf("%.2f", o.BudgetUSD))
 		}
-		if k.ID == "coordinator" {
-			args = append(args, "--json-schema", planSchema)
+		if k.schema != "" {
+			args = append(args, "--json-schema", k.schema)
 		}
 		return exec.Command("claude", args...), nil
 	case "codex":

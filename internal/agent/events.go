@@ -15,15 +15,18 @@ type Event struct {
 // Plan is what the coordinator proposes.
 type Plan struct {
 	Summary string `json:"summary"`
-	Jobs    []struct {
-		Title  string `json:"title"`
-		Kind   string `json:"kind"`
-		Prompt string `json:"prompt"`
-		Why    string `json:"why"`
-		TaskID string `json:"task_id,omitempty"`
-		// Where the job will probably change something.
-		Files []string `json:"files,omitempty"`
-	} `json:"jobs"`
+	Jobs    []Job  `json:"jobs"`
+}
+
+// Job is one of the things it proposes.
+type Job struct {
+	Title  string `json:"title"`
+	Kind   string `json:"kind"`
+	Prompt string `json:"prompt"`
+	Why    string `json:"why"`
+	TaskID string `json:"task_id,omitempty"`
+	// Where the job will probably change something.
+	Files []string `json:"files,omitempty"`
 }
 
 type outcome struct {
@@ -31,6 +34,8 @@ type outcome struct {
 	cost   float64
 	failed bool
 	plan   *Plan
+
+	structured []byte // what came back in the form that was asked for
 }
 
 func clip(s string, n int) string {
@@ -84,9 +89,9 @@ func decode(runner string, line []byte, o *outcome) []Event {
 		o.cost, _ = m["total_cost_usd"].(float64)
 		o.failed, _ = m["is_error"].(bool)
 		if so := m["structured_output"]; so != nil {
-			b, _ := json.Marshal(so)
+			o.structured, _ = json.Marshal(so)
 			var p Plan
-			if json.Unmarshal(b, &p) == nil {
+			if json.Unmarshal(o.structured, &p) == nil && p.Jobs != nil {
 				o.plan = &p
 				if o.result == "" {
 					o.result = p.Summary

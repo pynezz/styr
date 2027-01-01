@@ -6,14 +6,17 @@
 <title>styr</title>
 <link rel="icon" type="image/svg+xml" href="mark.svg">
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 </head>
 <body>
-<aside id="side">
-  <div class="brand"><img class="mark" src="mark.svg" alt=""><div><strong id="pname">styr</strong><small id="pbranch"></small></div></div>
+<header id="helm">
+  <a class="brand" href="#overview" title="Overview"><img class="mark" src="mark.svg" alt=""><div><strong id="pname">styr</strong><small id="pbranch"></small></div></a>
   <nav id="nav" aria-label="Sections"></nav>
-  <footer id="foot"></footer>
-</aside>
+  <label class="theme"><span id="themename"></span><input id="theme" type="range" min="0" max="2" step="1" aria-label="Theme"></label>
+</header>
+<div id="deck"></div>
 <main id="main" tabindex="-1"></main>
+<footer id="status" aria-label="Status"></footer>
 <div id="drawer" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="tip" hidden></div>

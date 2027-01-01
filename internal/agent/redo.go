@@ -59,13 +59,13 @@ func (m *Manager) Redo(id, extra string) (Run, error) {
 		}
 	}
 	o := old.Options
-	if o.Kind == Setup {
+	if k, _ := KindByID(o.Kind); k.apply {
 		o.Kind = "task" // setup merges by itself, this should not
 	}
 	if k, _ := KindByID(o.Kind); !k.Edits {
 		return Run{}, errors.New("that kind of job may not change files, so it cannot be redone")
 	}
-	return m.start(o, extra, &old)
+	return m.start(o, extra, &old, origin{})
 }
 
 func endMarker(old *Run) string { return ">>>>>>> " + old.Branch }

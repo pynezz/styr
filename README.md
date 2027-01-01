@@ -14,7 +14,7 @@ No special environment variables that we made up for this project specifically. 
 
 And that's not just a pretty picture, it actually does that:
 
-![Typing a name and a purpose, then the plan and tasks appearing](./assets/demo.webp)
+![Typing a name and a purpose, the plan and tasks appearing, and an open question getting an answer](./assets/demo.webp)
 
 *(Demo agent, so it fits in a few seconds. The real Claude needed about a minute. Go get some tea.)*
 
@@ -40,6 +40,12 @@ the plan and the first tasks while you watch them show up. No agent? Pick
 "nobody" and you just get the files. Run it in your home folder and the project
 gets a folder of its own.
 
+There is always something you forgot to mention. The agent makes a guess, writes
+it down under "Open questions" in `PLAN.md` and moves on. You find those on the
+front page with the guess filled in. Pick the ones you care about, fix what it got
+wrong, and an agent works your answers into the plan and the tasks. The rest can
+wait. Forever, if you like.
+
 Allergic to browsers? `styr init` does the file part and nothing else.
 
 ## What it reads and writes
@@ -54,6 +60,7 @@ Your repository is the database.
 | Plans, decisions, docs | any Markdown; checklists become progress bars |
 | Private terms | `.git/styr/private-terms.json`, or `~/.config/styr/` for all projects |
 | Run logs | `.git/styr/runs/` |
+| Suggestions | `.git/styr/ideas/` |
 
 ## Private terms
 
@@ -90,15 +97,18 @@ They clash anyway? Press **Redo on main**. styr puts the work on top of what you
 have now, and an agent sorts out only the parts that do not fit. You read the
 diff again, and the first attempt stays around until you merge the second.
 
-The one exception is the setup run that starts a project. It goes in by itself,
-but only if all it did was write `README.md`, `AGENTS.md`, `PLAN.md`,
-`CHANGELOG.md`, `SECURITY.md` or task files. If it touched anything else, it
-waits for you like the rest.
+The one exception is the setup: the run that starts a project, and the one that
+works in your answers to its questions. Those go in by themselves, but only if all
+they did was write `README.md`, `AGENTS.md`, `PLAN.md`, `CHANGELOG.md`,
+`SECURITY.md` or task files. If they touched anything else, they wait for you like
+the rest.
 
 - Runners: `claude` and `codex` if installed, plus your own in
   `~/.config/styr/runners.json`:
   `{"local": {"name": "My agent", "command": ["my-agent", "--stdin"]}}`
-  (the prompt arrives on stdin).
+  (the prompt arrives on stdin). Add `"usage": ["some-command"]` if something can
+  print `{"limits": [{"kind": "session", "percent": 50, "resets_at": 1798859400}]}`,
+  and it can have some autonomy too.
 - With Claude Code, repository settings and hooks are not loaded, file access is
   limited to the worktree, and shell commands are off unless you allow them.
 - With Codex, styr sets `--sandbox read-only` or `workspace-write` and keeps the
@@ -107,6 +117,38 @@ waits for you like the rest.
   fill in the model field if you care which one you get.
 - A custom runner gets **no** sandbox from styr. Run it in a container if you do
   not trust it.
+
+### Brainstorming
+
+Got an idea? Press **Make a suggestion**. An agent checks what it takes. If
+something has to change, another agent gets on with it and you review that like
+any other run. If it is just good to know ("everybody who uses this is on a slow
+phone"), the next agent that changes something gets to hear it. Once. They listen
+the first time.
+
+Out of ideas? Press **Ask for a suggestion** and an agent comes up with one. You
+accept it, let it wait, or refuse it. Refused ones don't come back.
+
+### Autonomy
+
+It is 23:00, half of your Claude usage is left and it starts over at midnight.
+What a waste. Open **Autonomy**, pick how much of what is left you want to hand
+over, and go to bed. A coordinator finds the jobs, up to three agents do them, and
+in the morning there is a pile of things to review. (You didn't think you'd get out
+of that, did you?)
+
+- It stops when your usage reaches the level you picked, or when the plan starts
+  over, whichever comes first. What you use yourself in the meantime counts too.
+- The numbers come in once a minute, and more often towards the end, so it can end
+  up a little over. If you have paid extra usage turned on, it stops at 95% to stay
+  well clear of that.
+- It also stops if your week gets to 95%, if three jobs in a row fail, or if there
+  is nothing useful left to do. It is told not to invent work.
+- Nothing goes in without you. Half finished work waits for review too, and says so.
+- styr has to keep running. Close it and everybody goes home.
+
+The numbers come from asking Claude Code for `/usage`, which is free and uses its
+own login. styr never sees that. Codex doesn't have this yet.
 
 ### Tests before anything goes in
 

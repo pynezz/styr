@@ -15,7 +15,7 @@ for f in internal/server/web/*.js; do node --check --input-type=module < "$f"; d
 - `internal/gitx` calls the git command line
 - `internal/guard` private terms, scanning, hooks
 - `internal/project` tasks, docs, changelog, scaffolding
-- `internal/agent` runners and isolated runs
+- `internal/agent` runners, isolated runs, suggestions, usage and shifts
 - `internal/box` runs agents' shell commands in Podman containers
 - `internal/supply` SBOM, audit, fact sheet
 - `internal/server` local HTTP API and `web/`

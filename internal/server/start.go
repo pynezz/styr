@@ -87,7 +87,8 @@ func (s *Server) waitingState() State {
 		Board:   project.Board{Statuses: []string{}, Tasks: []project.Task{}},
 		Hooks:   guard.HookStatus{Installed: []string{}, Missing: []string{}},
 		Runs:    []agent.Run{},
-		Runners: agent.Runners(guard.ConfigDir()), Kinds: agent.Kinds}
+		Runners: agent.Runners(guard.ConfigDir()), Kinds: agent.Kinds,
+		Questions: []project.Question{}, Ideas: []agent.Idea{}, Metered: []string{}}
 	if st.Subfolder {
 		st.Name = ""
 	}

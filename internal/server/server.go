@@ -166,6 +166,8 @@ func (s *Server) Handler() http.Handler {
 	s.projectRoutes(get, write)
 	s.guardRoutes(get, write)
 	s.agentRoutes(get, write)
+	s.ideaRoutes(write)
+	s.shiftRoutes(get, write)
 	static, err := fs.Sub(web, "web")
 	if err != nil {
 		panic(err)
@@ -200,6 +202,11 @@ type State struct {
 	Code      bool              `json:"code"`
 	Tests     *agent.Recipe     `json:"tests"`     // what has to pass before a merge
 	Suggested agent.Recipe      `json:"suggested"` // what that could be
+
+	Questions []project.Question `json:"questions"` // what the plan leaves open
+	Ideas     []agent.Idea       `json:"ideas"`
+	Shift     *agent.Shift       `json:"shift"`   // work that goes on by itself, now or last time
+	Metered   []string           `json:"metered"` // runners that can tell how much of the plan is used
 }
 
 func (s *Server) state() (State, error) {
@@ -207,10 +214,12 @@ func (s *Server) state() (State, error) {
 		return s.waitingState(), nil
 	}
 	r := s.Repo
+	ideas := s.Agents.Ideas() // before the runs, so that the run of each one is in there
 	runs := s.Agents.List()
 	s.Agents.Check(runs)
 	st := State{Name: project.Name(r), Fresh: project.Fresh(r), Path: tilde(r.Dir), Version: s.Version, Branch: r.Branch(), Dirty: []string{},
-		Runs: runs, Runners: agent.Runners(s.Agents.ConfigDir()), Kinds: agent.Kinds, Missing: project.Missing(r)}
+		Runs: runs, Runners: agent.Runners(s.Agents.ConfigDir()), Kinds: agent.Kinds, Missing: project.Missing(r),
+		Questions: s.questions(), Ideas: ideas, Shift: s.Agents.Shift(), Metered: s.Agents.Metered()}
 	st.Head, _ = r.Line("rev-parse", "-q", "--verify", "HEAD")
 	files, err := r.Files()
 	if err != nil {

@@ -1,11 +1,11 @@
-import { h } from "./dom.js";
+import { h, svg } from "./dom.js";
 import { markdown } from "./md.js";
 
 const $ = (id) => document.getElementById(id);
 let state = null;
 let stateText = "";
 // Form drafts and selections survive re-renders.
-const ui = { skipped: !!sessionStorage.getItem("styr-skipped"), start: null, note: "", more: false, doc: null, run: null, launch: { kind: "task", runner: "claude", prompt: "", task_id: "", model: "", commands: "", budget: "" }, findMode: "staged" };
+const ui = { skipped: !!sessionStorage.getItem("styr-skipped"), start: null, answers: {}, idea: "", note: "", usage: [], share: 50, more: false, doc: null, run: null, launch: { kind: "task", runner: "", prompt: "", task_id: "", model: "", commands: "", budget: "" }, findMode: "staged" };
 
 async function api(path, method = "GET", body) {
   const res = await fetch(path, { method, headers: method === "GET" ? {} : { "X-Styr": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -52,6 +52,16 @@ const ago = (sec) => {
 const card = (cls, title, ...kids) => h("section", { class: "card " + cls }, title ? h("h2", {}, title) : null, ...kids);
 const head = (title, ...right) => h("div", { class: "head" }, h("h1", {}, title), h("span", { class: "spacer" }), ...right);
 const empty = (text) => h("p", { class: "muted" }, text);
+// The agent and permissions picked last, also used outside the job form. Until
+// somebody picks one, it is the agent that did the last run.
+const runner = () => {
+  const ready = state.runners.filter((r) => r.available).map((r) => r.id);
+  return [ui.launch.runner, state.runs[0]?.runner].find((id) => ready.includes(id)) || ready[0] || state.runners[0].id;
+};
+const means = () => ({ runner: runner(), model: ui.launch.model, commands: !!ui.launch.commands, network: ui.launch.commands === "network" });
+const agentPick = () => h("select", { "aria-label": "Agent", value: runner(), onchange: (e) => { ui.launch.runner = e.target.value; } }, ...state.runners.map((r) => h("option", { value: r.id, disabled: !r.available }, r.name + (r.available ? "" : " (not installed)"))));
+const commandsPick = () => h("select", { "aria-label": "Shell commands", title: "Commands run in Podman containers. Nothing gets installed on this machine.", value: ui.launch.commands, onchange: (e) => { ui.launch.commands = e.target.value; } },
+  h("option", { value: "" }, "No shell commands"), h("option", { value: "box" }, "Commands in Podman, no network"), h("option", { value: "network" }, "Commands in Podman, may download packages"));
 const isDone = (t) => t.completed || t.status.toLowerCase() === "done";
 
 function diffView(text) {
@@ -64,6 +74,7 @@ function drawer(...kids) {
   const esc = (e) => e.key === "Escape" && close();
   const panel = h("div", { role: "dialog", "aria-modal": "true", tabindex: "-1" }, h("div", { class: "line", style: "justify-content:flex-end" }, h("button", { onclick: close }, "Close")), ...kids);
   d.replaceChildren(panel);
+  d.className = "";
   d.hidden = false;
   // A block body: an on* property that returns false would cancel every click
   // inside the drawer, including form submits.
@@ -71,6 +82,13 @@ function drawer(...kids) {
   d.onclick = (e) => { if (e.target === d && !d.querySelector("form")) close(); };
   document.addEventListener("keydown", esc);
   panel.focus();
+  return close;
+}
+
+// The same thing in the middle of the page, for a question or two.
+function modal(...kids) {
+  const close = drawer(...kids);
+  $("drawer").className = "modal";
   return close;
 }
 
@@ -82,7 +100,8 @@ function attention() {
   if (!state.head) add("warning", "◆", "Nothing is committed yet, and agents need a first commit", "#start");
   if (state.hooks.missing.length) add("serious", "▲", "The commit guard is not installed", "#guard");
   if (state.staged_findings) add("critical", "⛔", `${state.staged_findings} private term(s) in staged changes`, "#guard");
-  for (const r of state.runs) if (r.kind !== "setup" && !redo(r) && ["review", "blocked", "failed"].includes(r.status)) add(...(clash(r) ? ["serious", "▲", `Conflicts with ${state.branch}: ${jobName(r)}`] : [STATUS[r.status][0], STATUS[r.status][1], `${STATUS[r.status][2]}: ${jobName(r)}`]), "#agents/" + r.id);
+  for (const r of state.runs) if (!(isSetup(r) && (r === setupRun() || !waiting(r))) && !redo(r) && ["review", "blocked", "failed"].includes(r.status)) add(...(clash(r) ? ["serious", "▲", `Conflicts with ${state.branch}: ${jobName(r)}`] : [STATUS[r.status][0], STATUS[r.status][1], `${STATUS[r.status][2]}: ${jobName(r)}`]), "#agents/" + r.id);
+  for (const i of state.ideas) if (i.status === "open") add("warning", "◆", i.title ? `A suggestion waits for your answer: ${i.title}` : "No suggestion came out of it", "#brainstorming");
   const open = new Set(state.board.tasks.filter((t) => !isDone(t)).map((t) => t.id.toLowerCase()));
   for (const t of state.board.tasks) {
     const waits = t.dependencies.filter((d) => open.has(d.toLowerCase()));
@@ -94,8 +113,25 @@ function attention() {
   return out;
 }
 
+// What the mouse is on, in a word or two.
+const tip = (text) => ({ onmousemove: (e) => { const t = $("tip"); t.textContent = text; t.hidden = false; t.style.left = Math.min(e.clientX + 12, innerWidth - t.offsetWidth - 8) + "px"; t.style.top = e.clientY - 30 + "px"; }, onmouseleave: () => { $("tip").hidden = true; } });
+
+// The plan as a course. Done is behind you, the star is where you are, and
+// every task is a buoy. The boxes below say the same in words.
+function course(finished, flying, ahead) {
+  const all = [...finished, ...flying, ...ahead];
+  const wave = (x, off = 0) => 50 + off + 26 * Math.sin(x / 11 + 0.9) * (0.65 + 0.35 * Math.sin(x / 31));
+  const line = (from, to, off) => { let d = ""; for (let x = from; x < to; x += 0.5) d += `${d ? "L" : "M"}${x} ${wave(x, off).toFixed(2)}`; return d + `L${to} ${wave(to, off).toFixed(2)}`; };
+  const at = (x) => `left:${x}%;top:${wave(x)}%`;
+  const here = 2 + 96 * (finished.length / all.length);
+  const star = svg("svg", { class: "star", viewBox: "0 0 24 24", style: at(here) }, svg("path", { d: "M12 1.5Q13.2 10.8 22.5 12 13.2 13.2 12 22.5 10.8 13.2 1.5 12 10.8 10.8 12 1.5Z" }));
+  const buoy = (t, i) => h("i", { class: isDone(t) ? "done" : flying.includes(t) ? "flying" : null, style: at(2 + 96 * ((i + 0.5) / all.length)), onclick: () => { $("tip").hidden = true; taskDrawer(t); }, ...tip(t.title) });
+  return h("div", { class: "course", "aria-hidden": "true" },
+    svg("svg", { class: "line", viewBox: "0 0 100 100", preserveAspectRatio: "none" }, ...[-16, 16, 30].map((off) => svg("path", { class: "echo", d: line(-60, 160, off) })), svg("path", { class: "ahead", d: line(here, 98) }), here > 2 ? svg("path", { class: "wake", d: line(2, here) }) : null),
+    ...(all.length <= 60 ? all.map(buoy) : []), star);
+}
+
 function heatmap(values) {
-  const tip = $("tip");
   const max = Math.max(1, ...values);
   const day = new Date();
   day.setDate(day.getDate() - values.length + 1);
@@ -103,42 +139,59 @@ function heatmap(values) {
   for (let i = 0; i < day.getDay(); i++) cells.push(h("span"));
   for (const v of values) {
     const label = `${v} commit${v === 1 ? "" : "s"} on ${day.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
-    cells.push(h("i", { "data-l": v ? Math.ceil((v / max) * 4) : 0, onmousemove: (e) => { tip.textContent = label; tip.hidden = false; tip.style.left = e.clientX + 12 + "px"; tip.style.top = e.clientY - 28 + "px"; }, onmouseleave: () => (tip.hidden = true) }));
+    cells.push(h("i", { "data-l": v ? Math.ceil((v / max) * 4) : 0, ...tip(label) }));
     day.setDate(day.getDate() + 1);
   }
   return h("div", { class: "heat", role: "img", "aria-label": `${values.reduce((a, b) => a + b, 0)} commits in the last ${values.length} days` }, ...cells);
 }
 
+const taskList = (tasks, none) => tasks.length ? h("ul", { class: "rows" }, ...tasks.map((t) => h("li", { class: "click" }, h("a", { class: "grow", href: "#tasks", onclick: (e) => { e.preventDefault(); taskDrawer(t); } }, t.title), prioBadge(t), h("span", { class: "muted small" }, t.id)))) : empty(none);
+const runList = (runs, none) => runs.length ? h("ul", { class: "rows" }, ...runs.map((r) => h("li", { class: "click" }, listBadge(r), h("a", { class: "grow", href: "#agents/" + r.id }, jobName(r)), h("span", { class: "muted small" }, ago(r.started))))) : empty(none);
+
 function overview() {
   const tasks = state.board.tasks;
-  const done = tasks.filter(isDone).length;
+  const finished = tasks.filter(isDone), flying = tasks.filter((t) => !isDone(t) && t.status !== state.board.statuses[0]);
+  const done = finished.length;
   const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
-  const review = state.runs.filter(waiting).length;
-  const running = state.runs.filter((r) => r.status === "running").length;
+  const reviews = state.runs.filter(waiting), runs = state.runs.filter((r) => r.status === "running");
   const week = state.activity.slice(-7).reduce((a, b) => a + b, 0);
-  const stat = (n, label, extra) => card("stat", null, h("div", { class: "n" }, n), h("div", { class: "l" }, label), extra);
+  // Each box opens what it counted. The details are only made when asked for.
+  const stat = (n, label, title, details) => h("button", { class: "card stat", "aria-haspopup": "dialog", onclick: () => modal(h("h1", {}, title), ...details()) }, h("span", { class: "n" }, n), h("span", { class: "l" }, label));
+  const recent = () => {
+    const since = new Date();
+    since.setHours(0, 0, 0, 0);
+    since.setDate(since.getDate() - 6);
+    const own = state.commits.filter((c) => c.time * 1000 >= since);
+    return [own.length ? commitList(own) : empty("None. Weekends count too."), week > own.length ? h("p", { class: "muted small" }, `The newest ${own.length} of ${week}.`) : null];
+  };
   const notes = attention();
   const plans = state.docs.filter((d) => d.total > 0);
   const open = new Set(tasks.filter((t) => !isDone(t)).map((t) => t.id.toLowerCase()));
   const next = tasks.filter((t) => !isDone(t) && t.status === state.board.statuses[0] && !t.dependencies.some((d) => open.has(d.toLowerCase())));
+  const title = head("Overview", state.missing.length ? h("button", { onclick: () => { location.hash = "#start"; } }, "Set up this project") : null);
   const top = [
-    head("Overview", state.missing.length ? h("button", { onclick: () => { location.hash = "#start"; } }, "Set up this project") : null),
     ui.note ? h("section", { class: "card note" }, badge("warning", "◆", "Heads up"), h("span", {}, ui.note), h("button", { class: "small", onclick: () => { ui.note = ""; render(); } }, "Got it")) : null,
-    setupCard()];
-  if (!tasks.length && state.runs.some((r) => r.kind === "setup" && r.status === "running")) return top;
+    setupCard(), questionsCard()];
+  if (!tasks.length && state.runs.some((r) => r.kind === "setup" && r.status === "running")) return [title, ...top];
   // Cards show up once there is something to put in them.
-  return [...top,
+  return [h("div", {}, title,
+    tasks.length ? course(finished, flying, tasks.filter((t) => !isDone(t) && !flying.includes(t))) : null,
     h("div", { class: "stats" },
-      tasks.length ? stat(pct + "%", `${done} of ${tasks.length} tasks done`, h("div", { class: "meter" }, h("i", { style: `width:${pct}%` }))) : null,
-      tasks.length ? stat(String(tasks.filter((t) => !isDone(t) && t.status !== state.board.statuses[0]).length), "tasks in flight") : null,
-      state.runs.length ? stat(String(running), `agents running, ${review} waiting for review`) : null,
-      state.commits.length ? stat(String(week), "commits in the last 7 days") : null),
+      tasks.length ? stat(pct + "%", `${done} of ${tasks.length} tasks done`, "Tasks",
+        () => [h("h2", {}, `Done (${done})`), taskList(finished, "None yet."), h("h2", { style: "margin-top:20px" }, `Left (${tasks.length - done})`), taskList(tasks.filter((t) => !isDone(t)), "None. All done.")]) : null,
+      tasks.length ? stat(String(flying.length), "tasks in flight", "Tasks in flight", () => [taskList(flying, "None. Nobody is working on a task right now.")]) : null,
+      state.runs.length ? stat(String(runs.length), `agents running, ${reviews.length} waiting for review`, "Agents",
+        () => [h("h2", {}, "Running"), runList(runs, "None."), h("h2", { style: "margin-top:20px" }, "Waiting for review"), runList(reviews, "None.")]) : null,
+      state.commits.length ? stat(String(week), "commits in the last 7 days", "Commits in the last 7 days", recent) : null)),
+    ...top,
     h("div", { class: "cards" },
-      next.length ? card("", "Up next", h("ul", { class: "rows" }, ...next.slice(0, 5).map((t) => h("li", {}, h("a", { class: "grow", href: "#tasks", onclick: (e) => { e.preventDefault(); taskDrawer(t); } }, t.title), prioBadge(t), h("button", { class: "small", onclick: () => giveToAgent(t) }, "Give to an agent")))))
-        : tasks.length ? null : card("", "Up next", empty("No tasks yet."), h("button", { onclick: () => taskForm() }, "Add the first one")),
-      card("", "Needs your attention", notes.length ? h("ul", { class: "rows" }, ...notes.slice(0, 10).map((n) => h("li", {}, badge(n.tone, n.icon, ""), h("a", { class: "grow", href: n.href }, n.text)))) : empty("Nothing. Go build something.")),
-      plans.length ? card("", "Plan progress", h("ul", { class: "rows" }, ...plans.slice(0, 8).map((d) => h("li", { class: "click", onclick: () => { ui.doc = { path: d.path }; location.hash = "#docs"; } }, h("span", { class: "grow" }, d.title), h("span", { class: "muted small" }, `${d.done}/${d.total}`), h("div", { class: "meter mini", style: "width:100px;margin:0" }, h("i", { style: `width:${(d.done / d.total) * 100}%` })))))) : null,
-      state.commits.length ? card("", "Latest commits", commitList(state.commits.slice(0, 6))) : null,
+      h("div", {},
+        next.length ? card("", "Up next", h("ul", { class: "rows" }, ...next.slice(0, 5).map((t) => h("li", {}, h("a", { class: "grow", href: "#tasks", onclick: (e) => { e.preventDefault(); taskDrawer(t); } }, t.title), prioBadge(t), h("button", { class: "small", onclick: () => giveToAgent(t) }, "Give to an agent")))))
+          : tasks.length ? null : card("", "Up next", empty("No tasks yet."), h("button", { onclick: () => taskForm() }, "Add the first one")),
+        state.commits.length ? card("", "Latest commits", commitList(state.commits.slice(0, 6))) : null),
+      h("div", {},
+        card("", "Needs your attention", notes.length ? h("ul", { class: "rows" }, ...notes.slice(0, 10).map((n) => h("li", {}, badge(n.tone, n.icon, ""), h("a", { class: "grow", href: n.href }, n.text)))) : empty("Nothing. Go build something.")),
+        plans.length ? card("", "Plan progress", h("ul", { class: "rows" }, ...plans.slice(0, 8).map((d) => h("li", { class: "click", onclick: () => { ui.doc = { path: d.path }; location.hash = "#docs"; } }, h("span", { class: "grow" }, d.title), h("span", { class: "muted small" }, `${d.done}/${d.total}`), h("div", { class: "meter mini", style: "width:100px;margin:0" }, h("i", { style: `width:${(d.done / d.total) * 100}%` })))))) : null),
       state.commits.length > 5 ? card("wide", "Commit activity, last 12 weeks", heatmap(state.activity)) : null),
   ];
 }
@@ -176,18 +229,22 @@ function start() {
 
 // The card keeps its own element, so redrawing the page does not restart it.
 let live = null;
+// Setting up, and finishing that once the open questions have answers.
+const isSetup = (r) => ["setup", "answers"].includes(r.kind);
+const setupRun = () => { const r = state.runs.find(isSetup); return r && (r.status === "running" || !sessionStorage.getItem("setup-" + r.id)) ? r : null; };
 function setupCard() {
-  const run = state.runs.find((r) => r.kind === "setup");
-  if (!run || (run.status !== "running" && sessionStorage.getItem("setup-" + run.id))) return null;
-  if (live?.id === run.id && live.status === run.status) return live.el;
+  const run = setupRun();
+  if (!run) return null;
+  const left = state.questions.length;
+  if (live?.id === run.id && live.status === run.status && live.left === left) return live.el;
   const el = h("section", { class: "card setup " + run.status });
-  live = { id: run.id, status: run.status, el };
+  live = { id: run.id, status: run.status, left, el };
   const what = run.prompt.split("\n")[0];
   const close = h("button", { class: "small", onclick: () => { sessionStorage.setItem("setup-" + run.id, "1"); render(); } }, "Got it");
-  const top = (title, sub, ...right) => h("div", { class: "top" }, mark(), h("div", { style: "flex:1;min-width:0" }, h("h2", { style: "margin:0;font-size:17px" }, title), sub), ...right);
+  const top = (title, sub, ...right) => h("div", { class: "top" }, mark(), h("div", { style: "flex:1;min-width:0" }, h("h2", { style: "margin:0" }, title), sub), ...right);
   if (run.status !== "running") {
-    const words = { merged: "Ready. Go build your thing.", done: "Nothing needed changing.", review: "Set up, but have a look before it goes in", blocked: "The guard stopped a private term from getting in", stopped: "Setup was stopped", failed: "Setup did not work out" };
-    const again = h("button", { class: "primary", onclick: act(async () => { await api("/api/runs", "POST", { kind: "setup", runner: run.runner, prompt: run.prompt }); }) }, "Try again");
+    const words = { merged: left ? "Ready, apart from what only you know" : "Ready. Go build your thing.", done: "Nothing needed changing.", review: "Set up, but have a look before it goes in", blocked: "The guard stopped a private term from getting in", stopped: "Setup was stopped", failed: "Setup did not work out" };
+    const again = h("button", { class: "primary", onclick: act(async () => { await api("/api/runs", "POST", { kind: run.kind, runner: run.runner, model: run.model, prompt: run.prompt }); }) }, "Try again");
     el.append(top(words[run.status] || run.status, run.note ? h("div", { class: "muted" }, run.note) : null,
       ["failed", "stopped"].includes(run.status) ? again : null, ["review", "blocked"].includes(run.status) ? h("button", { class: "primary", onclick: () => { location.hash = "#agents/" + run.id; } }, "Have a look") : null, close));
     if (run.result) el.append(h("div", { style: "margin-top:10px" }, markdown(run.result)));
@@ -207,7 +264,7 @@ function setupCard() {
       const said = events.filter((e) => e.type === "text" && e.text.trim()).pop();
       if (said) now.textContent = said.text.trim();
       if (r.status !== "running") return void refresh(true);
-      files.replaceChildren(...["PLAN.md", "AGENTS.md", "README.md"].map((f) => p.docs.includes(f) ? badge("good", "✓", f) : badge("info", "○", f)));
+      files.replaceChildren(...["PLAN.md", "AGENTS.md", "README.md"].filter((f) => run.kind === "setup" || p.docs.includes(f)).map((f) => p.docs.includes(f) ? badge("good", "✓", f) : badge("info", "○", f)));
       for (const t of p.tasks) {
         if (seen.has(t.id)) continue;
         seen.add(t.id);
@@ -218,6 +275,101 @@ function setupCard() {
   };
   tick();
   return el;
+}
+
+// What the plan leaves open, with what it assumes until somebody knows better.
+function questionsCard() {
+  const qs = state.questions;
+  if (!qs.length || state.runs.some((r) => isSetup(r) && (busy(r) || waiting(r)))) return null;
+  const draft = (q) => (ui.answers[q.text] ??= { on: false, text: q.default });
+  const picked = () => qs.filter((q) => draft(q).on);
+  const go = h("button", { class: "primary" });
+  const all = h("button", { type: "button", onclick: () => { const on = picked().length < qs.length; for (const s of sets) s(on); } });
+  const count = () => {
+    const n = picked().length;
+    go.textContent = n ? `Finish setup with ${n} answer${n === 1 ? "" : "s"}` : "Finish setup";
+    go.disabled = !n;
+    all.textContent = n < qs.length ? "Select all" : "Select none";
+  };
+  const sets = [];
+  const rows = qs.map((q, i) => {
+    const d = draft(q);
+    const tick = h("input", { type: "checkbox", id: "q" + i, checked: d.on, onchange: (e) => set(e.target.checked) });
+    const row = h("li", {}, tick, h("div", { class: "q" }, h("label", { for: "q" + i }, q.text),
+      h("input", { "aria-label": "Answer: " + q.text, maxlength: 2000, autocomplete: "off", value: d.text, placeholder: q.default || "Your answer", oninput: (e) => { d.text = e.target.value; set(true); } })));
+    const set = (on) => { d.on = tick.checked = on; row.classList.toggle("on", on); count(); };
+    sets.push(set);
+    row.classList.toggle("on", d.on);
+    return row;
+  });
+  count();
+  const nobody = !state.runners.some((r) => r.available);
+  return h("section", { class: "card questions" }, h("h2", {}, qs.length === 1 ? "One open question" : `${qs.length} open questions`),
+    h("p", { class: "muted" }, "The plan goes with what is filled in here until you say otherwise. Pick the ones you want to settle now. The rest stay open and can wait."),
+    h("form", { onsubmit: act(async () => {
+      await api("/api/answers", "POST", { ...means(), answers: picked().map((q) => ({ question: q.text, answer: draft(q).text })) });
+    }) }, h("ul", {}, ...rows),
+      nobody ? h("p", { class: "muted small" }, "No coding agent found to work these in, so put the answers in PLAN.md yourself.")
+        : h("div", { class: "line", style: "align-items:center" }, go, all, h("label", { class: "small muted" }, agentPick(), " works them into the plan and the tasks."))));
+}
+
+/* ---------- brainstorming ---------- */
+
+const ideaRun = (i) => state.runs.find((r) => r.id === i.run);
+const over = (r) => !r || ["merged", "replaced", "done"].includes(r.status);
+
+function ideaForm() {
+  const text = h("textarea", { rows: 6, required: true, maxlength: 8000, placeholder: "It would be nice if…", "aria-label": "Your suggestion", value: ui.idea, oninput: (e) => { ui.idea = e.target.value; } });
+  const close = modal(h("h1", {}, "Make a suggestion"),
+    h("p", { class: "muted" }, "An agent looks into it. If something has to change, it gets done and you review it like any other run. If it is just good to know, the next agent gets to hear it."),
+    h("form", { class: "form", onsubmit: act(async () => {
+      await api("/api/ideas", "POST", { ...means(), text: ui.idea });
+      ui.idea = "";
+      close();
+    }) }, text, h("div", { class: "line", style: "align-items:center" }, h("button", { class: "primary" }, "Suggest it"), agentPick(), commandsPick())));
+  text.focus();
+}
+
+function ideaCard(i) {
+  const run = ideaRun(i);
+  const say = (action, label, cls, title) => h("button", { class: "small " + (cls || ""), title, onclick: act(async () => { await api(`/api/ideas/${i.id}/${action}`, "POST", means()); }) }, label);
+  const accept = (label) => say("accept", label || "Accept", "primary", i.needs === "context" ? "The next agent gets to hear it" : "An agent starts on it, and you review what it makes");
+  const remove = say("delete", "Delete", "danger");
+  const link = run ? h("a", { href: "#agents/" + run.id }, jobName(run)) : null;
+  const failed = run && ["failed", "stopped"].includes(run.status);
+  const [tag, ...buttons] = {
+    thinking: () => [badge("live", "●", i.by === "agent" ? "Thinking" : "Being checked"), run ? h("button", { class: "small danger", onclick: act(async () => { await api(`/api/runs/${run.id}/stop`, "POST", {}); }) }, "Stop") : null],
+    open: () => [badge("warning", "◆", "Up to you"), ...(!i.text ? [say("retry", "Try again", "primary"), remove]
+      : i.needs ? [accept(), say("await", "Await"), say("refuse", "Refuse")]
+        : [say("retry", "Check again", "primary"), say("change", "Have an agent do it"), say("context", "Just tell the next agent"), remove])],
+    awaiting: () => [badge("info", "○", "Awaiting"), accept(), say("refuse", "Refuse")],
+    noted: () => i.run ? [badge("good", "✓", "Passed on"), remove] : [badge("info", "●", "For the next agent"), say("change", "Have an agent do it now"), say("refuse", "Never mind")],
+    doing: () => [run ? listBadge(run) : badge("good", "✓", "Done"), failed || run?.status === "done" ? accept("Try again") : null, over(run) || failed ? remove : null],
+    refused: () => [badge("info", "✕", "Refused"), accept("Accept after all"), remove],
+  }[i.status]();
+  return h("article", { class: "card idea" },
+    h("div", { class: "line small muted", style: "align-items:center" }, tag, h("span", { class: "grow" }, `${i.by === "agent" ? "From an agent" : "From you"}, ${ago(i.created)}`),
+      i.needs && ["open", "awaiting"].includes(i.status) ? h("span", { class: "badge" }, i.needs === "change" ? "Changes the project" : "Good to know") : null),
+    h("h3", {}, i.title || (i.status === "thinking" ? "Coming up with something…" : "Nothing came out of it")),
+    i.text && i.text !== i.title ? markdown(i.text) : null,
+    i.why ? h("div", { class: "why" }, markdown(i.why)) : null,
+    i.note ? h("p", { class: "clash" }, badge("serious", "▲", "Stuck"), " " + i.note) : null,
+    i.status === "noted" && i.run && link ? h("p", { class: "small muted" }, "Taken along by ", link) : i.status === "doing" && link ? h("p", { class: "small muted" }, "See ", link) : null,
+    buttons.some(Boolean) ? h("div", { class: "line" }, ...buttons) : null);
+}
+
+function brainstorming() {
+  const ask = h("button", { onclick: act(async () => { await api("/api/ideas/ask", "POST", means()); }) }, "Ask for a suggestion");
+  const settled = (i) => i.status === "refused" || (i.status === "noted" && i.run) || (i.status === "doing" && over(ideaRun(i)));
+  const groups = [
+    ["Up to you", (i) => i.status === "open"],
+    ["Under way", (i) => ["thinking", "noted", "doing"].includes(i.status) && !settled(i)],
+    ["Awaiting", (i) => i.status === "awaiting"],
+    ["Settled", settled]];
+  return [head("Brainstorming", ask, h("button", { class: "primary", onclick: ideaForm }, "Make a suggestion")),
+    h("p", { class: "line small muted", style: "align-items:center;margin:0 0 20px" }, "Handled by", agentPick(), commandsPick()),
+    ...(state.ideas.length ? groups.flatMap(([title, match]) => { const own = state.ideas.filter(match); return own.length ? [h("h2", {}, title), h("div", { class: "ideas" }, ...own.map(ideaCard))] : []; })
+      : [card("", null, empty("Nothing here yet. Got an idea? Say it. Out of ideas? Ask an agent for one, and accept it, let it wait or refuse it. They do not take it personally."))])];
 }
 
 /* ---------- tasks ---------- */
@@ -319,24 +471,22 @@ function docs() {
 function launcher() {
   const l = ui.launch;
   const kind = state.kinds.find((k) => k.id === l.kind) || state.kinds[0];
-  if (!state.runners.some((r) => r.id === l.runner && r.available)) l.runner = (state.runners.find((r) => r.available) || state.runners[0]).id;
   const bind = (key, prop = "value") => (e) => { l[key] = e.target[prop]; };
   const about = h("p", { class: "muted small" }, kind.about);
   return h("form", { class: "form", onsubmit: act(async () => {
-    const run = await api("/api/runs", "POST", { kind: l.kind, runner: l.runner, prompt: l.prompt, task_id: l.kind === "task" ? l.task_id : "", model: l.model, commands: !!l.commands, network: l.commands === "network", budget_usd: Number(l.budget) || 0 });
+    const run = await api("/api/runs", "POST", { kind: l.kind, ...means(), prompt: l.prompt, task_id: l.kind === "task" ? l.task_id : "", budget_usd: Number(l.budget) || 0 });
     Object.assign(l, { prompt: "", task_id: "" });
     ui.run = run.id;
     location.hash = "#agents/" + run.id;
   }) },
     h("div", { class: "line" },
-      h("label", { class: "field" }, "Job type", h("select", { value: l.kind, onchange: (e) => { l.kind = e.target.value; about.textContent = state.kinds.find((k) => k.id === l.kind).about; } }, ...state.kinds.filter((k) => !["coordinator", "setup"].includes(k.id)).map((k) => h("option", { value: k.id }, k.name)))),
-      h("label", { class: "field" }, "Agent", h("select", { value: l.runner, onchange: bind("runner") }, ...state.runners.map((r) => h("option", { value: r.id, disabled: !r.available }, r.name + (r.available ? "" : " (not installed)"))))),
+      h("label", { class: "field" }, "Job type", h("select", { value: l.kind, onchange: (e) => { l.kind = e.target.value; about.textContent = state.kinds.find((k) => k.id === l.kind).about; } }, ...state.kinds.filter((k) => !k.hidden).map((k) => h("option", { value: k.id }, k.name)))),
+      h("label", { class: "field" }, "Agent", agentPick()),
       h("label", { class: "field" }, "Task", h("select", { value: l.task_id, onchange: bind("task_id") }, h("option", { value: "" }, "none"), ...state.board.tasks.filter((t) => !isDone(t)).map((t) => h("option", { value: t.id }, `${t.id} ${t.title.slice(0, 40)}`))))),
     about,
     h("textarea", { rows: 4, placeholder: "Describe the job", "aria-label": "Job", value: l.prompt, oninput: bind("prompt") }),
     h("div", { class: "line", style: "align-items:center" },
-      h("select", { "aria-label": "Shell commands", title: "Commands run in Podman containers. Nothing gets installed on this machine.", value: l.commands, onchange: bind("commands") },
-        h("option", { value: "" }, "No shell commands"), h("option", { value: "box" }, "Commands in Podman, no network"), h("option", { value: "network" }, "Commands in Podman, may download packages")),
+      commandsPick(),
       h("input", { placeholder: "Model (optional)", "aria-label": "Model", value: l.model, oninput: bind("model") }),
       h("input", { placeholder: "Budget USD", "aria-label": "Budget in USD", type: "number", min: "0", step: "0.5", value: l.budget, oninput: bind("budget"), style: "width:130px" }),
       h("button", { class: "primary" }, "Start agent")));
@@ -408,7 +558,7 @@ function runDetail(id) {
           waiting(run) && !clash(known) && fails(run) ? [button("Have an agent fix it", "redo", "primary"), state.tests ? button("Test again and merge", "merge") : null, button("Merge anyway", "merge-untested", "", "The tests did not pass. Merge it anyway?")] : null,
           waiting(run) && !clash(known) && !fails(run) ? button((state.tests ? "Test and merge into " : "Merge into ") + state.branch, "merge", "primary") : null,
           !busy(run) ? button("Discard", "discard", "danger", "Delete this run, its branch and its log?") : null),
-          h("p", { class: "muted small" }, `${run.kind} · ${run.runner} · started ${ago(run.started)}${run.cost_usd ? ` · $${run.cost_usd.toFixed(2)}` : ""}${run.branch ? " · " + run.branch : ""}${run.note ? " · " + run.note : ""}`),
+          h("p", { class: "muted small" }, `${run.kind} · ${run.runner}${run.shift ? " · autonomy" : ""} · started ${ago(run.started)}${run.cost_usd ? ` · $${run.cost_usd.toFixed(2)}` : ""}${run.branch ? " · " + run.branch : ""}${run.note ? " · " + run.note : ""}`),
           ...conflictNotes(known),
           ...(run.tested && (run.status === "testing" || run.tested.ended) ? testNotes(run) : []));
         const kids = [];
@@ -433,13 +583,100 @@ function runDetail(id) {
 function agents() {
   const id = location.hash.split("/")[1] || ui.run;
   const exists = state.runs.some((r) => r.id === id);
-  const coordinate = h("button", { onclick: act(async () => { const run = await api("/api/runs", "POST", { kind: "coordinator", runner: ui.launch.runner, prompt: "", commands: false }); ui.run = run.id; location.hash = "#agents/" + run.id; }) }, "Ask the coordinator what is next");
+  const coordinate = h("button", { onclick: act(async () => { const run = await api("/api/runs", "POST", { kind: "coordinator", runner: runner(), prompt: "", commands: false }); ui.run = run.id; location.hash = "#agents/" + run.id; }) }, "Ask the coordinator what is next");
   return [head("Agents", h("button", { onclick: testsDrawer }, state.tests ? "Tests before merging: on" : "Test before merging"), coordinate),
     h("div", { class: "grid" },
       card("c7", "Start a job", launcher()),
       card("c5", "Runs", state.runs.length ? h("div", { class: "scroll" }, h("ul", { class: "rows" }, ...state.runs.map((r) => h("li", { class: "click", "aria-current": r.id === id, onclick: () => { ui.run = r.id; location.hash = "#agents/" + r.id; } }, listBadge(r), h("span", { class: "grow" }, jobName(r)), h("span", { class: "muted small" }, ago(r.started)))))) : empty("Each agent works on its own branch. You review the diff before anything reaches your files.")),
       exists ? h("div", { class: "c12" }, runDetail(id)) : null)];
 }
+
+/* ---------- autonomy ---------- */
+
+// A row of lamps: what is used, what is handed over, and what is left.
+const digi = (lamps, used, until = used) => h("span", { class: "digi", role: "img", "aria-label": `${Math.round(used)}% used${until > used ? `, handed over up to ${Math.round(until)}%` : ""}` },
+  ...Array.from({ length: lamps }, (_, i) => { const at = ((i + 0.5) / lamps) * 100; return h("i", { class: at < used || (used > 0 && !i) ? "on" : at < until ? "given" : null }); }));
+const clock = (sec) => { const d = new Date(sec * 1000); return d.toLocaleString(undefined, { ...(d.toDateString() === new Date().toDateString() ? {} : { weekday: "short" }), hour: "2-digit", minute: "2-digit" }); };
+const until = (sec) => { const m = Math.max(0, Math.round((sec * 1000 - Date.now()) / 60000)); return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.round(m / 1440)} days`; };
+const LIMITS = { session: "This session", weekly_all: "This week", weekly_scoped: "This week, one model" };
+const runnerName = (id) => state.runners.find((r) => r.id === id)?.name || id;
+const onShift = () => state.shift?.status === "working";
+
+async function checkUsage(fresh) {
+  if (!state || state.waiting || !state.metered.length) return;
+  ui.asked = true;
+  ui.usage = await api("/api/usage" + (fresh ? "?fresh=1" : ""));
+  if (starting()) return;
+  statusBar();
+  const a = document.activeElement;
+  if (page() === "autonomy" && !($("main").contains(a) && ["INPUT", "SELECT"].includes(a.tagName))) render();
+}
+
+function shiftCard(u) {
+  const s = state.shift, l = u.limits[0];
+  if (onShift()) {
+    const jobs = s.runs.map((id) => state.runs.find((r) => r.id === id)).filter(Boolean);
+    const planning = state.runs.some((r) => r.shift && r.kind === "coordinator" && r.status === "running");
+    return card("c7 shift", `${runnerName(s.runner)} is working by itself`,
+      digi(48, s.used, s.until),
+      h("p", {}, `${Math.round(s.used)}% used. It stops at ${Math.round(s.until)}%`, s.resets ? `, or in ${until(s.resets)} when your plan starts over.` : "."),
+      jobs.length || planning ? null : empty("Getting started…"),
+      planning ? h("p", { class: "clash" }, badge("live", "●", "Coordinator"), " Looking for the next jobs.") : null,
+      jobs.length ? runList(jobs.reverse()) : null,
+      h("div", { class: "line", style: "margin-top:16px" }, h("button", { class: "danger", onclick: act(async () => { await api("/api/shift/stop", "POST", {}); }) }, "Stop working")));
+  }
+  const stops = (share) => Math.min(l.percent + ((100 - l.percent) * share) / 100, u.extra ? 95 : 100);
+  const lamps = h("div"), words = h("p"), number = h("output", { class: "n" });
+  const show = () => {
+    lamps.replaceChildren(digi(48, l.percent, stops(ui.share)));
+    number.textContent = ui.share + "%";
+    words.textContent = `${Math.round(100 - l.percent)}% is left. With ${ui.share}% of that handed over, it works until ${Math.round(stops(ui.share))}% is used${l.resets_at ? `, or until ${clock(l.resets_at)} when your plan starts over` : ""}.`;
+  };
+  const slider = h("input", { type: "range", min: 5, max: 100, step: 5, "aria-label": "How much of what is left to hand over", value: ui.share, oninput: (e) => { ui.share = Number(e.target.value); show(); } });
+  show();
+  const how = { reached: "It used what you handed over", reset: "Paused, because your plan started over", idle: "It ran out of useful things to do", halted: "Stopped", broken: "It could not go on" };
+  const last = s ? s.runs.map((id) => state.runs.find((r) => r.id === id)).filter(Boolean) : [];
+  return card("c7 shift", "Hand over some of your usage", lamps,
+    h("div", { class: "share" }, slider, number), words,
+    h("div", { class: "line", style: "margin:16px 0" },
+      h("button", { class: "primary", onclick: act(async () => { await api("/api/shift", "POST", { ...means(), runner: u.runner, share: ui.share }); }) }, "Start working"), commandsPick(),
+      h("input", { placeholder: "Model (optional)", "aria-label": "Model", value: ui.launch.model, oninput: (e) => { ui.launch.model = e.target.value; } })),
+    h("ul", { class: "fine muted" },
+      h("li", {}, "A coordinator finds the jobs, and up to three agents do them at the same time."),
+      h("li", {}, "Nothing goes in without you. Everything they make waits for your review."),
+      h("li", {}, "What you use yourself counts too. The numbers come in once a minute, so it can end up a little over."),
+      u.extra ? h("li", {}, "You have paid extra usage turned on, so it stops at 95% to stay clear of that.") : null),
+    s ? [h("h2", { style: "margin-top:24px" }, "Last time"), h("p", {}, `${how[s.status] || s.status}, at ${Math.round(s.used)}%, ${ago(s.ended || s.started)}.${s.note ? " " + s.note[0].toUpperCase() + s.note.slice(1) + "." : ""}`), last.length ? runList(last.reverse()) : null] : null);
+}
+
+function autonomy() {
+  const title = head("Autonomy", state.metered.length ? h("button", { onclick: act(() => checkUsage(true), false) }, "Check the usage now") : null);
+  if (!state.metered.length) return [title, card("", "Nothing to hand over yet", empty("This needs an agent that can tell how much of your plan is used. Claude Code can, when it is logged in with a subscription."))];
+  const u = ui.usage.find((x) => x.runner === (onShift() ? state.shift.runner : runner())) || ui.usage[0];
+  if (!u) return [title, card("", null, empty("Asking how much of your plan is used…"))];
+  const pick = ui.usage.length > 1 && !onShift() ? h("p", { class: "line small muted", style: "align-items:center;margin:0 0 20px" }, "Agent", h("select", { "aria-label": "Agent", value: u.runner, onchange: (e) => { ui.launch.runner = e.target.value; e.target.blur(); render(); } }, ...ui.usage.map((x) => h("option", { value: x.runner }, runnerName(x.runner))))) : null;
+  return [title, pick, h("div", { class: "grid" },
+    u.limits.length ? shiftCard(u) : card("c7", "No numbers", h("p", {}, u.problem)),
+    card("c5", "Your plan",
+      u.limits.length ? h("ul", { class: "rows plan" }, ...u.limits.map((l) => h("li", {}, h("span", { class: "grow" }, LIMITS[l.kind] || l.kind, h("div", { class: "muted small" }, l.resets_at ? `Starts over ${clock(l.resets_at)}, in ${until(l.resets_at)}` : "Not in use")), digi(16, l.percent), h("strong", {}, Math.round(l.percent) + "%")))) : empty("Nothing known yet."),
+      u.problem && u.limits.length ? h("p", { class: "clash" }, badge("warning", "◆", "Old numbers"), " " + u.problem) : null,
+      u.checked ? h("p", { class: "muted small", style: "margin-bottom:0" }, `${runnerName(u.runner)} said so ${ago(u.checked)}.`) : null))];
+}
+
+/* ---------- status bar ---------- */
+
+// Each of these is one thing at the bottom of the window. Add more here.
+const STATUS_BAR = [
+  () => ui.usage.filter((u) => u.limits.length).map((u) => {
+    const l = u.limits[0], s = onShift() && state.shift.runner === u.runner ? state.shift : null;
+    const used = s ? s.used : l.percent;
+    return h("a", { href: "#autonomy", title: u.limits.map((x) => `${LIMITS[x.kind] || x.kind}: ${Math.round(x.percent)}% used`).join("\n") }, runnerName(u.runner), digi(24, used, s?.until), h("strong", {}, Math.round(used) + "%"), l.resets_at ? h("span", { class: "muted wide-only" }, "starts over " + clock(l.resets_at)) : null);
+  }),
+  () => onShift() ? h("a", { href: "#autonomy" }, badge("live", "●", `Working by itself until ${Math.round(state.shift.until)}%`)) : null,
+  () => h("span", { class: "muted end wide-only" }, `styr ${state.version}, serving ${state.path}`),
+];
+
+function statusBar() { $("status").replaceChildren(...STATUS_BAR.flatMap((f) => f()).filter(Boolean)); }
 
 /* ---------- changelog, commits ---------- */
 
@@ -538,7 +775,7 @@ function supply() {
 
 /* ---------- shell ---------- */
 
-const PAGES = { overview: ["Overview", overview], tasks: ["Tasks", tasks], docs: ["Plans and docs", docs], agents: ["Agents", agents], changelog: ["Changelog", changelog], commits: ["Commits", commits], guard: ["Guard", guardPage], supply: ["Supply chain", supply] };
+const PAGES = { overview: ["Overview", overview], tasks: ["Tasks", tasks], brainstorming: ["Brainstorming", brainstorming], docs: ["Plans and docs", docs], agents: ["Agents", agents], autonomy: ["Autonomy", autonomy], changelog: ["Changelog", changelog], commits: ["Commits", commits], guard: ["Guard", guardPage], supply: ["Supply chain", supply] };
 const page = () => { const p = location.hash.slice(1).split("/")[0]; return p === "start" || PAGES[p] ? p : "overview"; };
 const starting = () => state.waiting || page() === "start" || (state.fresh && !ui.skipped && !state.runs.length);
 // Sections that have nothing to show yet stay under "More".
@@ -548,12 +785,12 @@ function chrome() {
   $("pname").textContent = state.name;
   $("pbranch").textContent = state.branch;
   document.title = state.name + " · styr";
-  const count = { tasks: state.board.tasks.filter((t) => !isDone(t)).length, agents: state.runs.filter((r) => busy(r) || waiting(r)).length, guard: state.staged_findings };
+  const count = { brainstorming: state.ideas.filter((i) => i.status === "open").length, tasks: state.board.tasks.filter((t) => !isDone(t)).length, agents: state.runs.filter((r) => busy(r) || waiting(r)).length, guard: state.staged_findings };
   const shown = Object.entries(PAGES).filter(([id]) => ui.more || page() === id || !useful[id] || useful[id]());
   const rest = Object.keys(PAGES).length - shown.length;
   $("nav").replaceChildren(...shown.map(([id, [label]]) => h("a", { href: "#" + id, "aria-current": page() === id ? "page" : null }, label, count[id] ? h("b", {}, String(count[id])) : null)),
     ...(rest || ui.more ? [h("button", { onclick: () => { ui.more = !ui.more; chrome(); } }, ui.more ? "Less" : "More")] : []));
-  $("foot").textContent = `styr ${state.version} · ${state.path}`;
+  statusBar();
 }
 
 function render() {
@@ -563,7 +800,10 @@ function render() {
     document.body.dataset.view = view;
     $("tip").hidden = true;
     if (view === "start") document.title = "styr"; else chrome();
-    $("main").replaceChildren(...(view === "start" ? start() : PAGES[page()][1]()).filter(Boolean));
+    // The title of a page is on the water, the rest is on land.
+    const [title, ...rest] = view === "start" ? [null, ...start()] : PAGES[page()][1]();
+    $("deck").replaceChildren(...[title].filter(Boolean));
+    $("main").replaceChildren(...rest.filter(Boolean));
   };
   const changed = document.body.dataset.view && document.body.dataset.view !== view;
   if (changed && document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(draw); else draw();
@@ -575,6 +815,7 @@ async function refresh(force) {
   if (text === stateText && !force) return;
   state = s;
   stateText = text;
+  if (!ui.asked) checkUsage().catch(() => {}); // there may not have been a project until now
   // Never rebuild a page while someone is typing in it.
   const a = document.activeElement;
   const typing = a && $("main").contains(a) && ["INPUT", "TEXTAREA", "SELECT"].includes(a.tagName) && a.type !== "checkbox";
@@ -584,3 +825,5 @@ async function refresh(force) {
 addEventListener("hashchange", () => { ui.editing = false; $("drawer").hidden = true; if (page() !== "agents") ui.run = null; render(); });
 refresh(true).catch((e) => $("main").replaceChildren(card("", "Cannot open the dashboard", h("p", {}, e.message))));
 setInterval(() => document.visibilityState === "visible" && refresh(false).catch(() => {}), 4000);
+// Asking is up to the server, which does not do it every time.
+setInterval(() => document.visibilityState === "visible" && checkUsage().catch(() => {}), 60000);

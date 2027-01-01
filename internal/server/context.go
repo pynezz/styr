@@ -11,11 +11,12 @@ import (
 
 // Context writes the project facts a run needs into its prompt.
 func Context(r *gitx.Repo, m *agent.Manager, o agent.Options) (string, error) {
-	if o.Kind == agent.Setup {
+	if o.Kind == agent.Setup || o.Kind == agent.Answers {
 		guide, err := project.TaskGuide(r)
 		return "## Task files\n\n" + guide, err
 	}
-	if o.TaskID == "" && o.Kind != "coordinator" {
+	overview := o.Kind == "coordinator" || o.Kind == agent.CheckIdea || o.Kind == agent.SuggestOne
+	if o.TaskID == "" && !overview {
 		return "", nil
 	}
 	board, err := project.ReadBoard(r)
@@ -30,7 +31,7 @@ func Context(r *gitx.Repo, m *agent.Manager, o agent.Options) (string, error) {
 		}
 		fmt.Fprintf(&s, "## Task %s: %s\n\nFile: %s. Tick its acceptance criteria as you meet them.\n\n%s\n", t.ID, t.Title, t.Path, t.Body)
 	}
-	if o.Kind == "coordinator" {
+	if overview {
 		s.WriteString("## Open tasks\n\n")
 		for _, t := range board.Tasks {
 			if !t.Completed && !strings.EqualFold(t.Status, "Done") {
@@ -50,11 +51,30 @@ func Context(r *gitx.Repo, m *agent.Manager, o agent.Options) (string, error) {
 			fmt.Fprintf(&s, "\nMissing standard files: %s\n", strings.Join(m, ", "))
 		}
 	}
+	if o.Kind == agent.SuggestOne {
+		suggested(&s, m.Ideas())
+	}
 	return s.String(), nil
 }
 
 func active(r agent.Run) bool {
 	return r.Status == agent.Running || r.Status == agent.Review || r.Status == agent.Testing
+}
+
+// suggested lists what came up before, so that nobody has to refuse it twice.
+func suggested(s *strings.Builder, ideas []agent.Idea) {
+	title := "\n## Suggested before\n\n"
+	for n, i := range ideas {
+		if i.Title == "" || n >= 100 {
+			continue
+		}
+		state := map[string]string{agent.Refused: "refused", agent.Awaiting: "not now", agent.Doing: "said yes", agent.Noted: "said yes"}[i.Status]
+		if state == "" {
+			state = "no answer yet"
+		}
+		fmt.Fprintf(s, "%s- %s (%s)\n", title, i.Title, state)
+		title = ""
+	}
 }
 
 // underWay lists the runs that are not merged yet, so that nobody plans the

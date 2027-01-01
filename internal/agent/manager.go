@@ -69,11 +69,14 @@ type Run struct {
 	PID     int     `json:"pid,omitempty"` // the styr process that follows it
 
 	Redoes string `json:"redoes,omitempty"` // the run this one puts on top of the current version
+	Idea   string `json:"idea,omitempty"`   // the suggestion it was started for
+	Shift  bool   `json:"shift,omitempty"`  // started by nobody, see Shift
 
 	Tested *TestResult `json:"tested,omitempty"` // unfinished while Ended is 0
 
 	Conflicts []Conflict `json:"conflicts,omitempty"` // see Check, never saved
 	clashes   []string   // files a redo has to sort out
+	halted    string     // why a shift stopped it
 }
 
 // Manager owns the runs of one repository.
@@ -88,7 +91,17 @@ type Manager struct {
 	runs   map[string]*Run
 	saved  map[string]time.Time // when each run.json was last written
 	cancel map[string]func()    // runs this process follows
+	closed bool                 // no new runs, see Close
 	wg     sync.WaitGroup
+
+	ideaMu sync.Mutex // one change to an idea at a time
+
+	shiftMu sync.Mutex
+	offDuty chan struct{} // closing it ends the shift, nil if there is none
+	pace    pace
+
+	meterMu sync.Mutex
+	meters  map[string]*meter
 
 	mergeMu sync.Mutex // one merge at a time
 
@@ -272,10 +285,24 @@ func (m *Manager) Prompt(k Kind, o Options, extra string) string {
 }
 
 // Start launches a run. extra is context gathered by the caller.
-func (m *Manager) Start(o Options, extra string) (Run, error) { return m.start(o, extra, nil) }
+func (m *Manager) Start(o Options, extra string) (Run, error) {
+	return m.start(o, extra, nil, origin{})
+}
 
-// start launches a run, on top of the work of an old one if there is one.
-func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
+// origin is what a run was started for, other than a person asking.
+type origin struct {
+	idea  string
+	shift bool
+}
+
+var (
+	errBusy   = errors.New("there are enough agents at work")
+	errClosed = errors.New("styr is stopping")
+)
+
+// start launches a run, on top of the work of an old one or for an idea if
+// there is one.
+func (m *Manager) start(o Options, extra string, old *Run, by origin) (Run, error) {
 	k, ok := KindByID(o.Kind)
 	if !ok {
 		return Run{}, fmt.Errorf("unknown kind %q", o.Kind)
@@ -289,7 +316,7 @@ func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 	if rn == nil || !rn.Available {
 		return Run{}, fmt.Errorf("runner %q is not installed", o.Runner)
 	}
-	if o.Kind != "coordinator" && o.Kind != "security-audit" && o.Kind != "verify-docs" && strings.TrimSpace(o.Prompt) == "" {
+	if o.Kind != "coordinator" && o.Kind != "security-audit" && o.Kind != "verify-docs" && o.Kind != SuggestOne && strings.TrimSpace(o.Prompt) == "" {
 		return Run{}, errors.New("describe the job")
 	}
 	// A custom runner brings its own way of running commands.
@@ -312,20 +339,29 @@ func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 		return Run{}, err
 	}
 	id := hex.EncodeToString(raw)
-	run := &Run{Options: o, ID: id, Status: Running, Base: base, Branch: "styr/" + id, Started: time.Now().Unix(), PID: os.Getpid()}
+	run := &Run{Options: o, ID: id, Status: Running, Base: base, Branch: "styr/" + id, Started: time.Now().Unix(), PID: os.Getpid(), Idea: by.idea, Shift: by.shift}
 	if old != nil {
 		run.Redoes, k.brief = old.ID, redoBrief
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	active := 0
+	if m.closed {
+		return Run{}, errClosed
+	}
+	active, own := 0, 0
 	for id := range m.cancel {
-		if m.runs[id].Status == Running {
+		if r := m.runs[id]; r.Status == Running {
 			active++
+			if !r.Shift {
+				own++
+			}
 		}
 	}
-	if active >= m.Max {
+	if by.shift && active >= m.Max {
+		return Run{}, errBusy
+	}
+	if own >= m.Max { // a shift never keeps a person waiting
 		return Run{}, fmt.Errorf("%d runs are already active", m.Max)
 	}
 	wt := m.worktree(id)
@@ -360,6 +396,13 @@ func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 	if err == nil {
 		log, err = os.OpenFile(filepath.Join(m.runDir(id), "log.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	}
+	undo := func() {}
+	if err == nil && by.idea != "" {
+		undo, err = m.attach(by.idea, run)
+	}
+	if takes := k.Edits && !k.apply && old == nil; err == nil && (takes || k.ID == "coordinator") {
+		extra += m.notes(run, takes)
+	}
 	var out io.ReadCloser
 	if err == nil {
 		cmd.Dir = wt
@@ -375,6 +418,8 @@ func (m *Manager) start(o Options, extra string, old *Run) (Run, error) {
 		if log != nil {
 			log.Close()
 		}
+		undo()
+		m.release(run)
 		m.remove(run)
 		return Run{}, err
 	}
@@ -419,7 +464,7 @@ func (m *Manager) follow(run, old *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser
 	}
 
 	m.mu.Lock()
-	wasStopped := *stopped
+	wasStopped, halted := *stopped, run.halted
 	m.mu.Unlock()
 
 	status, note := Done, ""
@@ -431,6 +476,10 @@ func (m *Manager) follow(run, old *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser
 		changed, cerr = m.collect(run, k, link, kept)
 	}
 	switch {
+	case wasStopped && halted != "":
+		if status, note = Stopped, halted; changed {
+			status = Review
+		}
 	case wasStopped:
 		status, note = Stopped, "stopped by you"
 	case werr != nil || res.failed:
@@ -464,11 +513,34 @@ func (m *Manager) follow(run, old *Run, k Kind, cmd *exec.Cmd, out io.ReadCloser
 			status = Merged
 		}
 	}
+	if serr != nil {
+		store = nil
+	}
+	next := m.settle(run, status, note, &res, store)
+	if k.ID == "coordinator" && res.plan == nil {
+		res.plan = res.jobs()
+	}
+	if p := res.plan; p != nil && store != nil {
+		p.Summary = store.Redact(p.Summary)
+		for i, j := range p.Jobs {
+			p.Jobs[i].Title, p.Jobs[i].Prompt, p.Jobs[i].Why = store.Redact(j.Title), store.Redact(j.Prompt), store.Redact(j.Why)
+			for n, f := range j.Files {
+				j.Files[n] = store.Redact(f)
+			}
+		}
+	}
 	if serr == nil {
 		res.result = store.Redact(res.result)
 	}
 	write(Event{Type: "status", Text: strings.TrimSpace(status + " " + note)})
 
+	m.finish(run, status, note, res)
+	if next { // only now, because this run took up a place too
+		m.stuck(run.Idea, m.carryOut(run.Idea))
+	}
+}
+
+func (m *Manager) finish(run *Run, status, note string, res outcome) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	run.Status, run.Note, run.Result, run.CostUSD, run.Plan = status, note, res.result, res.cost, res.plan
@@ -664,6 +736,9 @@ func (m *Manager) Discard(id string) error {
 		// Normally gone already, unless styr was killed during the run.
 		_ = box.Clean(id)
 	}
+	if r.Status != Merged && r.Status != Replaced && r.Status != Done {
+		m.release(r)
+	}
 	m.remove(r)
 	delete(m.runs, id)
 	return os.RemoveAll(m.runDir(id))
@@ -683,7 +758,14 @@ func (m *Manager) remove(r *Run) {
 // Close stops every active run and waits for them to be saved.
 func (m *Manager) Close() {
 	m.mu.Lock()
-	for _, c := range m.cancel {
+	m.closed = true
+	m.mu.Unlock()
+	_ = m.StopShift()
+	m.mu.Lock()
+	for id, c := range m.cancel {
+		if r := m.runs[id]; r.Shift && r.halted == "" {
+			r.halted = "stopped because styr was closed, so this may not be finished"
+		}
 		c()
 	}
 	m.mu.Unlock()
